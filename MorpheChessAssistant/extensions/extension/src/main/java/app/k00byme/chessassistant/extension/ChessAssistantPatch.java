@@ -1397,8 +1397,11 @@ public final class ChessAssistantPatch {
         ArrayList<CandidateMove> moves = new ArrayList<>();
         for (LocalStockfishEngine.Line line : analysis.lines) {
             if (line == null || !isUciMove(line.move)) continue;
+            String predictedReply = line.principalVariation.size() > 1
+                    ? line.principalVariation.get(1) : "";
+            if (!isUciMove(predictedReply)) predictedReply = "";
             moves.add(new CandidateMove(line.move, line.evaluationWhite, line.mateWhite,
-                    line.depth, whiteToMove, ""));
+                    line.depth, whiteToMove, "", predictedReply));
         }
         if (moves.isEmpty()) return EngineResult.error("Stockfish local sem jogadas válidas");
 
@@ -2765,15 +2768,23 @@ public final class ChessAssistantPatch {
         final int depth;
         final boolean whiteToMove;
         final String label;
+        final String predictedReply;
 
         CandidateMove(String move, double evaluation, int mate, int depth,
                       boolean whiteToMove, String label) {
+            this(move, evaluation, mate, depth, whiteToMove, label, "");
+        }
+
+        CandidateMove(String move, double evaluation, int mate, int depth,
+                      boolean whiteToMove, String label, String predictedReply) {
             this.move = move;
             this.evaluation = evaluation;
             this.mate = mate;
             this.depth = depth;
             this.whiteToMove = whiteToMove;
             this.label = label;
+            this.predictedReply = isUciMove(predictedReply)
+                    ? predictedReply.toLowerCase(java.util.Locale.US) : "";
         }
 
         double scoreForMover() {
@@ -2785,11 +2796,13 @@ public final class ChessAssistantPatch {
         }
 
         CandidateMove withLabel(String value) {
-            return new CandidateMove(move, evaluation, mate, depth, whiteToMove, value);
+            return new CandidateMove(move, evaluation, mate, depth, whiteToMove,
+                    value, predictedReply);
         }
 
         CandidateMove withDepth(int value) {
-            return new CandidateMove(move, evaluation, mate, value, whiteToMove, label);
+            return new CandidateMove(move, evaluation, mate, value, whiteToMove,
+                    label, predictedReply);
         }
     }
 
@@ -2855,6 +2868,14 @@ public final class ChessAssistantPatch {
         private String predictedCoachSquare = "";
         private Drawable predictedCoachDrawable;
 
+        private String predictedReplyCoachClassification = "";
+        private String predictedReplyCoachFromSquare = "";
+        private String predictedReplyCoachSquare = "";
+        private Drawable predictedReplyCoachDrawable;
+
+        private int currentSuggestionColor = 0xFF37D69A;
+        private int replySuggestionColor = 0xFFFF5252;
+
         private final Paint coachTintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint coachBadgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -2880,9 +2901,15 @@ public final class ChessAssistantPatch {
             mate = mateIn;
             flipped = isFlipped;
 
-            // The Coach badge previews the engine's best candidate before it is
-            // played. The actual Chess.com classification replaces it after
-            // the move arrives. Never infer a mistake/blunder for an unplayed move.
+            // The side to move is "us" when it matches the color at the bottom.
+            boolean currentSideIsPlayer = candidates.length > 0
+                    && (candidates[0].whiteToMove != isFlipped);
+            currentSuggestionColor = currentSideIsPlayer
+                    ? 0xFF37D69A : 0xFFFF5252; // green: player, red: opponent
+            replySuggestionColor = currentSideIsPlayer
+                    ? 0xFFFF5252 : 0xFF37D69A;
+
+            // Preview the side-to-move's best move before it is played.
             if (candidates.length > 0 && isUciMove(candidates[0].move)) {
                 predictedCoachClassification = "best";
                 predictedCoachFromSquare = candidates[0].move.substring(0, 2);
@@ -2893,6 +2920,22 @@ public final class ChessAssistantPatch {
                 predictedCoachFromSquare = "";
                 predictedCoachSquare = "";
                 predictedCoachDrawable = null;
+            }
+
+            // PV[1] is the opposing side's best predicted reply in the same
+            // Stockfish principal variation, not a synthetic or random move.
+            String predictedReply = candidates.length > 0
+                    ? candidates[0].predictedReply : "";
+            if (isUciMove(predictedReply)) {
+                predictedReplyCoachClassification = "best";
+                predictedReplyCoachFromSquare = predictedReply.substring(0, 2);
+                predictedReplyCoachSquare = predictedReply.substring(2, 4);
+                predictedReplyCoachDrawable = CoachIcons.load(getContext(), "best");
+            } else {
+                predictedReplyCoachClassification = "";
+                predictedReplyCoachFromSquare = "";
+                predictedReplyCoachSquare = "";
+                predictedReplyCoachDrawable = null;
             }
             invalidate();
         }
@@ -2946,23 +2989,39 @@ public final class ChessAssistantPatch {
                     left - barGap, top + size * (1.0f - normalized),
                     dp(getContext(), 2), dp(getContext(), 2), paint);
 
-            // Only the best regular line is shown in green. The second line is
-            // retained internally for AUTO but does not draw a yellow/red arrow.
+            // Show both halves of the principal variation before either move is
+            // played: player's move in green, opponent's best reply in red.
             if (candidates.length > 0) {
-                drawCandidate(canvas, candidates[0], 0, left, top, square, false);
+                drawCandidate(canvas, candidates[0], 0, left, top, square,
+                        false, currentSuggestionColor);
+                if (isUciMove(candidates[0].predictedReply)) {
+                    CandidateMove reply = new CandidateMove(
+                            candidates[0].predictedReply, candidates[0].evaluation,
+                            candidates[0].mate, candidates[0].depth,
+                            !candidates[0].whiteToMove, "RESPOSTA PREVISTA");
+                    drawCandidate(canvas, reply, 0, left, top, square,
+                            false, replySuggestionColor);
+                }
             }
-            drawPredictedCoachMarker(canvas, left, top, square);
             if (isUciMove(specialMove)) {
                 CandidateMove exceptional = new CandidateMove(
                         specialMove, evaluation, mate, SPECIAL_ENGINE_DEPTH, false, "");
                 drawCandidate(canvas, exceptional, 0, left, top, square, true);
             }
+            drawPredictedCoachMarker(canvas, left, top, square);
+            drawPredictedReplyCoachMarker(canvas, left, top, square);
             drawNativeFeedbackMarker(canvas, left, top, square);
         }
 
         private void drawPredictedCoachMarker(Canvas canvas, float left, float top, float square) {
             drawCoachMarker(canvas, left, top, square, predictedCoachClassification,
                     predictedCoachFromSquare, predictedCoachSquare, predictedCoachDrawable);
+        }
+
+        private void drawPredictedReplyCoachMarker(Canvas canvas, float left, float top, float square) {
+            drawCoachMarker(canvas, left, top, square, predictedReplyCoachClassification,
+                    predictedReplyCoachFromSquare, predictedReplyCoachSquare,
+                    predictedReplyCoachDrawable);
         }
 
         private void drawNativeFeedbackMarker(Canvas canvas, float left, float top, float square) {
@@ -3021,6 +3080,12 @@ public final class ChessAssistantPatch {
 
                 private void drawCandidate(Canvas canvas, CandidateMove candidate, int index,
                                    float left, float top, float square, boolean special) {
+            drawCandidate(canvas, candidate, index, left, top, square, special, 0);
+        }
+
+        private void drawCandidate(Canvas canvas, CandidateMove candidate, int index,
+                                   float left, float top, float square, boolean special,
+                                   int colorOverride) {
             String move = candidate.move;
             if (!isUciMove(move)) return;
 
@@ -3040,6 +3105,7 @@ public final class ChessAssistantPatch {
             float endY = top + (toRow + 0.5f) * square;
 
             int color = special ? 0xFFBD75FF
+                    : colorOverride != 0 ? colorOverride
                     : MOVE_COLORS[Math.min(index, MOVE_COLORS.length - 1)];
 
             // Highlight every suggested move: origin in blue, destination in that move's arrow color.

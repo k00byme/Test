@@ -87,13 +87,18 @@ final class LocalStockfishEngine {
         final int mateWhite;
         final int depth;
         final int rank;
+        final List<String> principalVariation;
 
-        Line(String move, double evaluationWhite, int mateWhite, int depth, int rank) {
+        Line(String move, double evaluationWhite, int mateWhite, int depth, int rank,
+             List<String> principalVariation) {
             this.move = move;
             this.evaluationWhite = evaluationWhite;
             this.mateWhite = mateWhite;
             this.depth = depth;
             this.rank = rank;
+            this.principalVariation = principalVariation == null
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(principalVariation));
         }
     }
 
@@ -542,7 +547,7 @@ final class LocalStockfishEngine {
         ArrayList<Line> selected = new ArrayList<>();
         Line best = primary.lines.get(0);
         selected.add(new Line(best.move, best.evaluationWhite, best.mateWhite,
-                best.depth, 1));
+                best.depth, 1, best.principalVariation));
 
         if (alternatives != null && alternatives.lines != null) {
             for (Line candidate : alternatives.lines) {
@@ -556,7 +561,8 @@ final class LocalStockfishEngine {
                 }
                 if (duplicate) continue;
                 selected.add(new Line(candidate.move, candidate.evaluationWhite,
-                        candidate.mateWhite, candidate.depth, selected.size() + 1));
+                        candidate.mateWhite, candidate.depth, selected.size() + 1,
+                        candidate.principalVariation));
                 if (selected.size() >= maximumLines) break;
             }
         }
@@ -584,6 +590,7 @@ final class LocalStockfishEngine {
         String scoreType = "";
         int scoreValue = Integer.MIN_VALUE;
         String move = "";
+        ArrayList<String> principalVariation = new ArrayList<>();
 
         for (int index = 1; index < tokens.length; index++) {
             String token = tokens[index];
@@ -595,7 +602,14 @@ final class LocalStockfishEngine {
                 scoreType = tokens[++index];
                 scoreValue = parseInt(tokens[++index], Integer.MIN_VALUE);
             } else if ("pv".equals(token) && index + 1 < tokens.length) {
-                move = tokens[index + 1];
+                // Keep the full UCI principal variation. PV[0] is the move
+                // for the side to move; PV[1] is the predicted opposing reply.
+                for (int pvIndex = index + 1; pvIndex < tokens.length; pvIndex++) {
+                    String pvMove = tokens[pvIndex].toLowerCase(java.util.Locale.US);
+                    if (!isUciMove(pvMove)) break;
+                    principalVariation.add(pvMove);
+                }
+                if (!principalVariation.isEmpty()) move = principalVariation.get(0);
                 break;
             }
         }
@@ -616,7 +630,8 @@ final class LocalStockfishEngine {
             if (!whiteToMove) mateWhite = -mateWhite;
         }
 
-        return new Line(move.toLowerCase(), evaluationWhite, mateWhite, depth, rank);
+        return new Line(move.toLowerCase(java.util.Locale.US), evaluationWhite,
+                mateWhite, depth, rank, principalVariation);
     }
 
     private static Analysis snapshot(Map<Integer, Line> latest, int depth,
