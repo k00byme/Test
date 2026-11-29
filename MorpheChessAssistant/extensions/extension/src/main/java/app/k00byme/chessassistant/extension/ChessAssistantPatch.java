@@ -2846,6 +2846,15 @@ public final class ChessAssistantPatch {
         private String nativeFeedbackFromSquare = "";
         private String nativeFeedbackSquare = "";
         private Drawable nativeFeedbackDrawable;
+
+        // Pre-move preview of Stockfish's current best move. Since the board
+        // FEN belongs to the side-to-move, this works for both the player and
+        // the opponent without a second engine or a predicted fake board turn.
+        private String predictedCoachClassification = "";
+        private String predictedCoachFromSquare = "";
+        private String predictedCoachSquare = "";
+        private Drawable predictedCoachDrawable;
+
         private final Paint coachTintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint coachBadgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -2870,6 +2879,21 @@ public final class ChessAssistantPatch {
             evaluation = eval;
             mate = mateIn;
             flipped = isFlipped;
+
+            // The Coach badge previews the engine's best candidate before it is
+            // played. The actual Chess.com classification replaces it after
+            // the move arrives. Never infer a mistake/blunder for an unplayed move.
+            if (candidates.length > 0 && isUciMove(candidates[0].move)) {
+                predictedCoachClassification = "best";
+                predictedCoachFromSquare = candidates[0].move.substring(0, 2);
+                predictedCoachSquare = candidates[0].move.substring(2, 4);
+                predictedCoachDrawable = CoachIcons.load(getContext(), "best");
+            } else {
+                predictedCoachClassification = "";
+                predictedCoachFromSquare = "";
+                predictedCoachSquare = "";
+                predictedCoachDrawable = null;
+            }
             invalidate();
         }
 
@@ -2927,6 +2951,7 @@ public final class ChessAssistantPatch {
             if (candidates.length > 0) {
                 drawCandidate(canvas, candidates[0], 0, left, top, square, false);
             }
+            drawPredictedCoachMarker(canvas, left, top, square);
             if (isUciMove(specialMove)) {
                 CandidateMove exceptional = new CandidateMove(
                         specialMove, evaluation, mate, SPECIAL_ENGINE_DEPTH, false, "");
@@ -2935,20 +2960,31 @@ public final class ChessAssistantPatch {
             drawNativeFeedbackMarker(canvas, left, top, square);
         }
 
-        private void drawNativeFeedbackMarker(Canvas canvas, float left, float top, float square) {
-            Drawable drawable = nativeFeedbackDrawable;
-            CoachIcons.Definition definition = CoachIcons.definition(nativeFeedbackClassification);
-            if (drawable == null || definition == null || !isAlgebraicSquare(nativeFeedbackSquare)) return;
+        private void drawPredictedCoachMarker(Canvas canvas, float left, float top, float square) {
+            drawCoachMarker(canvas, left, top, square, predictedCoachClassification,
+                    predictedCoachFromSquare, predictedCoachSquare, predictedCoachDrawable);
+        }
 
-            int toFile = nativeFeedbackSquare.charAt(0) - 'a';
-            int toRank = nativeFeedbackSquare.charAt(1) - '1';
+        private void drawNativeFeedbackMarker(Canvas canvas, float left, float top, float square) {
+            drawCoachMarker(canvas, left, top, square, nativeFeedbackClassification,
+                    nativeFeedbackFromSquare, nativeFeedbackSquare, nativeFeedbackDrawable);
+        }
+
+        private void drawCoachMarker(Canvas canvas, float left, float top, float square,
+                                     String classification, String fromSquare,
+                                     String destinationSquare, Drawable drawable) {
+            CoachIcons.Definition definition = CoachIcons.definition(classification);
+            if (drawable == null || definition == null || !isAlgebraicSquare(destinationSquare)) return;
+
+            int toFile = destinationSquare.charAt(0) - 'a';
+            int toRank = destinationSquare.charAt(1) - '1';
             int toColumn = flipped ? 7 - toFile : toFile;
             int toRow = flipped ? toRank : 7 - toRank;
 
-            // Coach Icons v2.0.0: tint both move squares with the class color at 50%.
-            if (definition.tintSquares && isAlgebraicSquare(nativeFeedbackFromSquare)) {
-                int fromFile = nativeFeedbackFromSquare.charAt(0) - 'a';
-                int fromRank = nativeFeedbackFromSquare.charAt(1) - '1';
+            // Original Coach square tint: both from/to squares at 50% opacity.
+            if (definition.tintSquares && isAlgebraicSquare(fromSquare)) {
+                int fromFile = fromSquare.charAt(0) - 'a';
+                int fromRank = fromSquare.charAt(1) - '1';
                 int fromColumn = flipped ? 7 - fromFile : fromFile;
                 int fromRow = flipped ? fromRank : 7 - fromRank;
                 coachTintPaint.setStyle(Paint.Style.FILL);
@@ -2962,8 +2998,7 @@ public final class ChessAssistantPatch {
                         coachTintPaint);
             }
 
-            // Original CSS: 36% circular badge, offset beyond the destination
-            // square, with adjustments for the board's top and right edges.
+            // Original Coach badge size and placement relative to the destination.
             float badgeSize = square * 0.36f;
             float cellLeft = left + toColumn * square;
             float cellTop = top + toRow * square;
