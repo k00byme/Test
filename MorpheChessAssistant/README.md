@@ -34,11 +34,15 @@ The player's color is read from exposed activity/board metadata when available, 
 
 ## Native Chess.com move feedback and Coach Icons
 
-The Coach-style markers use the exact inline SVG icon fragments and `CLASSES` color/tint table from **Chess.com Coach Icons (Play vs Computer) v2.0.0** by Bjorn Nicolaij (MIT). The SVGs are ported to Android VectorDrawable assets without substituting Chess.com APK drawables, emoji, or generated fallback icons. The original class colors and 36% circular badge layout are retained, as is the 50% move-square tint (except for `forced`, matching the source script). The source attribution and MIT notice are bundled with the assets.
+The board uses the original Coach Icons v2.0.0 SVG artwork and class-color table (Bjorn Nicolaij, MIT). Known classes only are rendered. The marker is pinned to the destination square and the source/destination squares receive the Coach tint. No Chess.com APK drawable-name guessing or generic fallback icon is used.
 
-The only actual-move classification source is the return value of `PositionAnalysis.c`, which is `PositionAnalysis$b`: enum field `d` supplies the class and field `a` supplies the post-move position. The badge is accepted for **both players**, not just the side at the bottom of the board. Only the 11 known Coach Icons classes are accepted: `BRILLIANT`, `GREAT`, `BEST`, `EXCELLENT`, `GOOD`, `BOOK`, `INACCURACY`, `MISTAKE`, `MISS`, `BLUNDER`, and `FORCED`. Unknown values are ignored instead of being resolved to an arbitrary resource. The immediate `MoveFeedback` hook remains for compatibility, but its transient `CORRECT`/`INCORRECT` states are not drawn as move classifications; this prevents competing callbacks from replacing the badge. No separate Stockfish or chess.js engine is started for the icon layer, and no feedback text panel is shown. The old Game Review, puzzle, lesson, and battle feedback hooks are not installed.
+Actual classifications are read from Chess.com's live `PositionAnalysis.c` result (`PositionAnalysis$b`, enum field `d`, resulting position field `a`). The hook is active in bot games, standalone analysis and `RealGameActivity` online games. It does not filter by side, so both players can receive their own Coach icon. The transient `CORRECT`/`INCORRECT` board callback remains hooked for compatibility but is not treated as a Coach class.
 
-Before a move is played, the overlay also shows a **BEST** Coach badge on Stockfish's current top candidate. This is a preview, not a claim about a move that has already happened. Because the analysis FEN always belongs to the side to move, the preview is shown for either color, including the opponent's turn. Once the board changes, the preview follows the new side-to-move candidate. When Chess.com's native classification for the completed move arrives, the actual Coach icon replaces the corresponding preview for either the player or the opponent. The suggested arrow remains the existing green best line or separate purple deep-search line.
+## Stockfish board arrows
+
+Two regular candidate lines and a separate deep-search candidate are drawn. The main line is blue on the player's turn and dark red on the opponent's turn; the second line is orange; the deep-search line remains purple. All arrows share the same thick, square-cornered geometry. Stockfish arrows no longer fill squares; the Coach layer alone provides square highlights, avoiding duplicated overlays.
+
+The overlay is installed in `RealGameActivity` for live online boards, as well as bot games and standalone analysis. AUTO remains limited to bot games.
 
 ## Local Stockfish 19 engine
 
