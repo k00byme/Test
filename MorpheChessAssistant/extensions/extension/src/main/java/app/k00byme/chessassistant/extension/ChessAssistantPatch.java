@@ -94,17 +94,17 @@ public final class ChessAssistantPatch {
 
     private static final int FAST_ENGINE_DEPTH = 12;
     // Two normal lines remain visible; the separate deep-search candidate is purple.
-    private static final int FAST_ENGINE_VARIANTS = 2;
+    private static final int FAST_ENGINE_VARIANTS = 3;
     private static final int ENGINE_DEPTH = 12;
     // Local Stockfish receives a high depth ceiling and stops by its time budget.
     private static final int LOCAL_ENGINE_DEPTH = 30;
     private static final int LOCAL_SPECIAL_ENGINE_DEPTH = 30;
     private static final int LOCAL_SPECIAL_ENGINE_VARIANTS = 1;
-    private static final int ENGINE_REQUEST_VARIANTS = 2;
-    private static final int ENGINE_VARIANTS = 2;
+    private static final int ENGINE_REQUEST_VARIANTS = 3;
+    private static final int ENGINE_VARIANTS = 3;
     private static final int FAST_ENGINE_MAX_THINKING_TIME_MS = 100;
     private static final int ENGINE_MAX_THINKING_TIME_MS = 100;
-    private static final long BOARD_POLL_INTERVAL_MS = 350L;
+    private static final long BOARD_POLL_INTERVAL_MS = 120L;
     private static final long ENGINE_TIMEOUT_MS = 15000L;
     private static final long AUTO_MIN_DELAY_MS = 2000L;
     private static final long AUTO_MAX_DELAY_MS = 5000L;
@@ -113,7 +113,7 @@ public final class ChessAssistantPatch {
     private static final int SPECIAL_ENGINE_MAX_THINKING_TIME_MS = 100;
     private static final long SPECIAL_ENGINE_TIMEOUT_MS = 8500L;
     private static final long FAST_ENGINE_TIMEOUT_MS = 3500L;
-    private static final long ANALYSIS_COLLECTION_TIMEOUT_MS = 9000L;
+    private static final long ANALYSIS_COLLECTION_TIMEOUT_MS = 3000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     // A few cancelled socket reads may finish during their bounded timeout. Extra
     // network workers prevent those stale reads from starving the next board position.
@@ -497,6 +497,20 @@ public final class ChessAssistantPatch {
         private String specialMessage = "";
         private String specialMove = "";
         private String nativeFeedbackFen = "";
+        private EngineResult lastEngineResult;
+        private String lastEngineFen = "";
+        private PendingCoachMove pendingCoachMove;
+        private static final class PendingCoachMove {
+            final String fenBefore, fenAfter, from, to;
+            final boolean moverWhite;
+            final EngineResult before;
+            int lastDepth = -1;
+            PendingCoachMove(String beforeFen, String afterFen, String from, String to,
+                             boolean moverWhite, EngineResult before) {
+                this.fenBefore=beforeFen; this.fenAfter=afterFen; this.from=from; this.to=to;
+                this.moverWhite=moverWhite; this.before=before;
+            }
+        }
 
         AnalysisOverlay(Activity activity) {
             super(activity);
@@ -594,7 +608,10 @@ public final class ChessAssistantPatch {
             if (coachClass.isEmpty() || !isAlgebraicSquare(destinationSquare)) return;
             MAIN.post(() -> {
                 if (closed || !isAttachedToWindow()) return;
-                nativeFeedbackFen = positionFen == null ? "" : positionFen;
+                String liveFen = readFen(boardView);
+                if (positionFen == null || (!positionFen.equals(activeFen)
+                        && (!isFen(liveFen) || !positionFen.equals(liveFen)))) return;
+                nativeFeedbackFen = positionFen;
                 drawing.setNativeFeedback(coachClass, originSquare, destinationSquare);
             });
         }
@@ -633,6 +650,9 @@ public final class ChessAssistantPatch {
                 activeFen = "";
                 requestedFen = "";
                 failedFen = "";
+                pendingCoachMove = null;
+                lastEngineResult = null;
+                lastEngineFen = "";
                 connectionFailureCount = 0;
                 retryAfterElapsedRealtime = 0L;
                 clearAnalysis();
@@ -649,6 +669,9 @@ public final class ChessAssistantPatch {
                 activeFen = "";
                 requestedFen = "";
                 failedFen = "";
+                pendingCoachMove = null;
+                lastEngineResult = null;
+                lastEngineFen = "";
                 connectionFailureCount = 0;
                 retryAfterElapsedRealtime = 0L;
                 clearAnalysis();
@@ -660,10 +683,13 @@ public final class ChessAssistantPatch {
             drawing.setBoard(found);
             positionAutoButton(found);
             if (!fen.equals(activeFen)) {
+                rememberCoachTransition(activeFen, fen);
                 cancelCurrentAnalysis();
                 activeFen = fen;
                 autoMoveInProgress = false;
                 clearAnalysis();
+                lastEngineResult = null;
+                lastEngineFen = "";
             }
 
             long now = SystemClock.elapsedRealtime();
@@ -672,6 +698,87 @@ public final class ChessAssistantPatch {
             if (!requestInFlight && (positionChanged || retryDue)) requestAnalysis(fen);
             drawing.setEngine(candidates, evaluation, mate, isBoardFlipped(found));
             if (autoEnabled) maybeAutoMove(fen);
+        }
+
+        private EngineResult copyEngineResult(EngineResult result) {
+            if (result == null) return null;
+            return new EngineResult(result.bestMove, result.evaluation, result.mate, result.error,
+                    result.candidates == null ? new CandidateMove[0] : result.candidates.clone());
+        }
+        private void rememberCoachTransition(String beforeFen, String afterFen) {
+            pendingCoachMove = null;
+            if (!isFen(beforeFen) || !isFen(afterFen) || !beforeFen.equals(lastEngineFen)
+                    || lastEngineResult == null || lastEngineResult.candidates.length == 0) return;
+            String from = originFromFenDiff(beforeFen, afterFen);
+            String to = destinationFromFenDiff(beforeFen, afterFen);
+            if (!isAlgebraicSquare(from) || !isAlgebraicSquare(to)) return;
+            String[] fields = beforeFen.trim().split("\\s+");
+            if (fields.length < 2) return;
+            pendingCoachMove = new PendingCoachMove(beforeFen, afterFen, from, to,
+                    "w".equals(fields[1]), copyEngineResult(lastEngineResult));
+        }
+        private void updateCoachFromCurrentAnalysis(String fen, EngineResult after, boolean completed) {
+            PendingCoachMove pending = pendingCoachMove;
+            if (pending == null || !fen.equals(pending.fenAfter) || after == null
+                    || after.candidates == null || after.candidates.length == 0) return;
+            int depth = after.candidates[0].depth;
+            if (pending.lastDepth < 0 && (depth >= 6 || completed)) {
+                String classification = classifyPlayedMove(pending, after);
+                if (!classification.isEmpty()) {
+                    pending.lastDepth = depth;
+                    showNativeFeedback(classification, pending.from, pending.to, pending.fenAfter);
+                }
+            }
+            if (completed) pendingCoachMove = null;
+        }
+        private static String classifyPlayedMove(PendingCoachMove pending, EngineResult after) {
+            CandidateMove[] before = pending.before == null ? new CandidateMove[0] : pending.before.candidates;
+            if (before.length == 0 || after.candidates.length == 0) return "";
+            CandidateMove best = before[0];
+            double bestWin = coachWinPct(coachScoreCp(best, pending.moverWhite));
+            String played = pending.from + pending.to;
+            boolean isBest = sameMove(played, best.move);
+            CandidateMove playedLine = null;
+            for (CandidateMove line : before) {
+                if (line != null && sameMove(played, line.move)) { playedLine = line; break; }
+            }
+            double playedWin;
+            if (playedLine != null) playedWin = coachWinPct(coachScoreCp(playedLine, pending.moverWhite));
+            else {
+                CandidateMove afterBest = after.candidates[0];
+                double cp = (pending.moverWhite ? afterBest.evaluation : -afterBest.evaluation) * 100.0;
+                if (afterBest.mate != 0) {
+                    int mate = pending.moverWhite ? afterBest.mate : -afterBest.mate;
+                    cp = mate > 0 ? 10000.0 - mate : -10000.0 - mate;
+                }
+                playedWin = coachWinPct(cp);
+            }
+            double drop = Math.max(0.0, bestWin - playedWin);
+            String cls;
+            if (isBest || drop < 0.25) cls = "best";
+            else if (drop <= 2.0) cls = "excellent";
+            else if (drop <= 5.0) cls = "good";
+            else if (drop <= 10.0) cls = "inaccuracy";
+            else if (drop <= 20.0) cls = "mistake";
+            else cls = "blunder";
+            if (("best".equals(cls) || "excellent".equals(cls)) && bestWin <= 90.0 && playedWin >= 45.0
+                    && isLikelyMaterialSacrifice(pending.fenBefore, played)) return "brilliant";
+            if (isBest && before.length > 1 && bestWin >= 30.0
+                    && bestWin - coachWinPct(coachScoreCp(before[1], pending.moverWhite)) >= 15.0) return "great";
+            return cls;
+        }
+        private static double coachScoreCp(CandidateMove line, boolean white) {
+            if (line.mate != 0) {
+                int mate = white ? line.mate : -line.mate;
+                return mate > 0 ? 10000.0 - mate : -10000.0 - mate;
+            }
+            return (white ? line.evaluation : -line.evaluation) * 100.0;
+        }
+        private static double coachWinPct(double cp) {
+            return 50.0 + 50.0 * (2.0 / (1.0 + Math.exp(-0.00368208 * cp)) - 1.0);
+        }
+        private static boolean sameMove(String a, String b) {
+            return isUciMove(a) && isUciMove(b) && a.regionMatches(true, 0, b, 0, 4);
         }
 
         private void clearAnalysis() {
@@ -776,6 +883,11 @@ public final class ChessAssistantPatch {
             evaluation = result.evaluation;
             mate = result.mate;
             candidates = result.candidates == null ? new CandidateMove[0] : result.candidates;
+            specialMove = candidates.length >= 3 ? candidates[2].move : "";
+            drawing.setSpecialMove(specialMove);
+            updateCoachFromCurrentAnalysis(fen, result, completed);
+            lastEngineResult = copyEngineResult(result);
+            lastEngineFen = fen;
 
             String evalText = result.mate != 0
                     ? "Mate em " + result.mate
@@ -789,12 +901,7 @@ public final class ChessAssistantPatch {
             setStatus(analysisSummary);
             drawing.setEngine(candidates, evaluation, mate, isBoardFlipped(boardView));
 
-            // Run the deeper search after the regular result is complete. Starting it
-            // from the first partial line duplicated work against the same API and
-            // could classify the purple line using an incomplete one-move snapshot.
-            if (completed && candidates.length > 0) {
-                requestSpecialAnalysis(fen, candidates.clone());
-            }
+            // Purple is line three from this same search; no second search.
             // AUTO must use the completed candidate set, not a provisional preview.
             if (completed && autoEnabled) maybeAutoMove(fen);
         }
@@ -1344,8 +1451,11 @@ public final class ChessAssistantPatch {
         ArrayList<CandidateMove> moves = new ArrayList<>();
         for (LocalStockfishEngine.Line line : analysis.lines) {
             if (line == null || !isUciMove(line.move)) continue;
+            String predictedReply = line.principalVariation.size() > 1
+                    ? line.principalVariation.get(1) : "";
+            if (!isUciMove(predictedReply)) predictedReply = "";
             moves.add(new CandidateMove(line.move, line.evaluationWhite, line.mateWhite,
-                    line.depth, whiteToMove, ""));
+                    line.depth, whiteToMove, "", predictedReply));
         }
         if (moves.isEmpty()) return EngineResult.error("Stockfish local sem jogadas válidas");
 
@@ -2712,17 +2822,21 @@ public final class ChessAssistantPatch {
         final int depth;
         final boolean whiteToMove;
         final String label;
-
-        CandidateMove(String move, double evaluation, int mate, int depth,
-                      boolean whiteToMove, String label) {
+        final String predictedReply;
+        CandidateMove(String move, double evaluation, int mate, int depth, boolean whiteToMove, String label) {
+            this(move, evaluation, mate, depth, whiteToMove, label, "");
+        }
+        CandidateMove(String move, double evaluation, int mate, int depth, boolean whiteToMove, String label,
+                      String predictedReply) {
             this.move = move;
             this.evaluation = evaluation;
             this.mate = mate;
             this.depth = depth;
             this.whiteToMove = whiteToMove;
             this.label = label;
+            this.predictedReply = isUciMove(predictedReply)
+                    ? predictedReply.toLowerCase(java.util.Locale.US) : "";
         }
-
         double scoreForMover() {
             if (mate != 0) {
                 boolean moverIsMating = whiteToMove ? mate > 0 : mate < 0;
@@ -2730,13 +2844,11 @@ public final class ChessAssistantPatch {
             }
             return whiteToMove ? evaluation : -evaluation;
         }
-
         CandidateMove withLabel(String value) {
-            return new CandidateMove(move, evaluation, mate, depth, whiteToMove, value);
+            return new CandidateMove(move, evaluation, mate, depth, whiteToMove, value, predictedReply);
         }
-
         CandidateMove withDepth(int value) {
-            return new CandidateMove(move, evaluation, mate, value, whiteToMove, label);
+            return new CandidateMove(move, evaluation, mate, value, whiteToMove, label, predictedReply);
         }
     }
 
@@ -2799,6 +2911,14 @@ public final class ChessAssistantPatch {
         private String nativeFeedbackFromSquare = "";
         private String nativeFeedbackSquare = "";
         private Drawable nativeFeedbackDrawable;
+        private String predictedCoachClassification = "";
+        private String predictedCoachFromSquare = "";
+        private String predictedCoachSquare = "";
+        private Drawable predictedCoachDrawable;
+        private String predictedReplyCoachClassification = "";
+        private String predictedReplyCoachFromSquare = "";
+        private String predictedReplyCoachSquare = "";
+        private Drawable predictedReplyCoachDrawable;
         private final Paint coachTintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint coachBadgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -2823,6 +2943,29 @@ public final class ChessAssistantPatch {
             evaluation = eval;
             mate = mateIn;
             flipped = isFlipped;
+            if (candidates.length > 0 && isUciMove(candidates[0].move)) {
+                predictedCoachClassification = "best";
+                predictedCoachFromSquare = candidates[0].move.substring(0, 2);
+                predictedCoachSquare = candidates[0].move.substring(2, 4);
+                predictedCoachDrawable = CoachIcons.load(getContext(), "best");
+            } else {
+                predictedCoachClassification = "";
+                predictedCoachFromSquare = "";
+                predictedCoachSquare = "";
+                predictedCoachDrawable = null;
+            }
+            String reply = candidates.length > 0 ? candidates[0].predictedReply : "";
+            if (isUciMove(reply)) {
+                predictedReplyCoachClassification = "best";
+                predictedReplyCoachFromSquare = reply.substring(0, 2);
+                predictedReplyCoachSquare = reply.substring(2, 4);
+                predictedReplyCoachDrawable = CoachIcons.load(getContext(), "best");
+            } else {
+                predictedReplyCoachClassification = "";
+                predictedReplyCoachFromSquare = "";
+                predictedReplyCoachSquare = "";
+                predictedReplyCoachDrawable = null;
+            }
             invalidate();
         }
 
@@ -2875,61 +3018,71 @@ public final class ChessAssistantPatch {
                     left - barGap, top + size * (1.0f - normalized),
                     dp(getContext(), 2), dp(getContext(), 2), paint);
 
-            // Weaker alternatives are painted first; the best move remains on top.
-            for (int i = candidates.length - 1; i >= 0; i--) {
+            for (int i = Math.min(candidates.length, 2) - 1; i >= 0; i--) {
                 drawCandidate(canvas, candidates[i], i, left, top, square, false);
             }
-            if (isUciMove(specialMove)) {
+            if (candidates.length >= 3) {
+                drawCandidate(canvas, candidates[2], 2, left, top, square, true);
+            } else if (isUciMove(specialMove)) {
                 CandidateMove exceptional = new CandidateMove(
                         specialMove, evaluation, mate, SPECIAL_ENGINE_DEPTH, false, "ESPECIAL");
-                drawCandidate(canvas, exceptional, 0, left, top, square, true);
+                drawCandidate(canvas, exceptional, 2, left, top, square, true);
             }
+            drawPredictedCoachMarker(canvas, left, top, square);
+            drawPredictedReplyCoachMarker(canvas, left, top, square);
             drawNativeFeedbackMarker(canvas, left, top, square);
         }
 
+        private void drawPredictedCoachMarker(Canvas canvas, float left, float top, float square) {
+            drawCoachMarker(canvas, left, top, square, predictedCoachClassification,
+                    predictedCoachFromSquare, predictedCoachSquare, predictedCoachDrawable);
+        }
+        private void drawPredictedReplyCoachMarker(Canvas canvas, float left, float top, float square) {
+            drawCoachMarker(canvas, left, top, square, predictedReplyCoachClassification,
+                    predictedReplyCoachFromSquare, predictedReplyCoachSquare,
+                    predictedReplyCoachDrawable);
+        }
         private void drawNativeFeedbackMarker(Canvas canvas, float left, float top, float square) {
-            CoachIcons.Definition definition = CoachIcons.definition(nativeFeedbackClassification);
-            if (nativeFeedbackDrawable == null || definition == null
-                    || !isAlgebraicSquare(nativeFeedbackSquare)) return;
-
-            int toFile = nativeFeedbackSquare.charAt(0) - 'a';
-            int toRank = nativeFeedbackSquare.charAt(1) - '1';
+            drawCoachMarker(canvas, left, top, square, nativeFeedbackClassification,
+                    nativeFeedbackFromSquare, nativeFeedbackSquare, nativeFeedbackDrawable);
+        }
+        private void drawCoachMarker(Canvas canvas, float left, float top, float square,
+                                     String classification, String fromSquare,
+                                     String destinationSquare, Drawable drawable) {
+            CoachIcons.Definition definition = CoachIcons.definition(classification);
+            if (drawable == null || definition == null || !isAlgebraicSquare(destinationSquare)) return;
+            int toFile = destinationSquare.charAt(0) - 'a';
+            int toRank = destinationSquare.charAt(1) - '1';
             int toColumn = flipped ? 7 - toFile : toFile;
             int toRow = flipped ? toRank : 7 - toRank;
-
-            if (definition.tintSquares && isAlgebraicSquare(nativeFeedbackFromSquare)) {
-                int fromFile = nativeFeedbackFromSquare.charAt(0) - 'a';
-                int fromRank = nativeFeedbackFromSquare.charAt(1) - '1';
+            if (definition.tintSquares && isAlgebraicSquare(fromSquare)) {
+                int fromFile = fromSquare.charAt(0) - 'a';
+                int fromRank = fromSquare.charAt(1) - '1';
                 int fromColumn = flipped ? 7 - fromFile : fromFile;
                 int fromRow = flipped ? fromRank : 7 - fromRank;
                 coachTintPaint.setStyle(Paint.Style.FILL);
                 coachTintPaint.setColor(definition.color);
                 coachTintPaint.setAlpha(128);
                 canvas.drawRect(left + fromColumn * square, top + fromRow * square,
-                        left + (fromColumn + 1) * square, top + (fromRow + 1) * square,
-                        coachTintPaint);
+                        left + (fromColumn + 1) * square, top + (fromRow + 1) * square, coachTintPaint);
                 canvas.drawRect(left + toColumn * square, top + toRow * square,
-                        left + (toColumn + 1) * square, top + (toRow + 1) * square,
-                        coachTintPaint);
+                        left + (toColumn + 1) * square, top + (toRow + 1) * square, coachTintPaint);
             }
-
             float badgeSize = square * 0.36f;
             float cellLeft = left + toColumn * square;
             float cellTop = top + toRow * square;
             float badgeLeft = cellLeft + square * (toColumn == 7 ? 0.96f : 1.115f) - badgeSize;
             float badgeTop = cellTop + square * (toRow == 0 ? 0.02f : -0.13f);
-
             coachBadgePaint.setStyle(Paint.Style.FILL);
             coachBadgePaint.setColor(definition.color);
-            canvas.drawCircle(badgeLeft + badgeSize / 2.0f,
-                    badgeTop + badgeSize / 2.0f, badgeSize / 2.0f, coachBadgePaint);
-
-            nativeFeedbackDrawable.setBounds(Math.round(badgeLeft), Math.round(badgeTop),
+            canvas.drawCircle(badgeLeft + badgeSize / 2.0f, badgeTop + badgeSize / 2.0f,
+                    badgeSize / 2.0f, coachBadgePaint);
+            drawable.setBounds(Math.round(badgeLeft), Math.round(badgeTop),
                     Math.round(badgeLeft + badgeSize), Math.round(badgeTop + badgeSize));
-            nativeFeedbackDrawable.draw(canvas);
+            drawable.draw(canvas);
         }
 
-        private void drawCandidate(Canvas canvas, CandidateMove candidate, int index,
+private void drawCandidate(Canvas canvas, CandidateMove candidate, int index,
                                    float left, float top, float square, boolean special) {
             String move = candidate.move;
             if (!isUciMove(move)) return;
@@ -2969,9 +3122,9 @@ public final class ChessAssistantPatch {
             float nx = -uy;
             float ny = ux;
 
-            float shaftWidth = square * 0.30f;
-            float headWidth = square * 0.78f;
-            float headLength = Math.min(square * 0.82f, length * 0.42f);
+            float shaftWidth = square * 0.23f;
+            float headWidth = square * 0.66f;
+            float headLength = Math.min(square * 0.68f, length * 0.36f);
             float baseX = endX - ux * headLength;
             float baseY = endY - uy * headLength;
             float shaftHalf = shaftWidth / 2.0f;
@@ -2988,8 +3141,10 @@ public final class ChessAssistantPatch {
             arrow.close();
 
             paint.setColor(color);
+            paint.setAlpha(180);
             paint.setStyle(Paint.Style.FILL);
             canvas.drawPath(arrow, paint);
+            paint.setAlpha(255);
         }
 
     }

@@ -87,13 +87,18 @@ final class LocalStockfishEngine {
         final int mateWhite;
         final int depth;
         final int rank;
+        final List<String> principalVariation;
 
-        Line(String move, double evaluationWhite, int mateWhite, int depth, int rank) {
+        Line(String move, double evaluationWhite, int mateWhite, int depth, int rank,
+             List<String> principalVariation) {
             this.move = move;
             this.evaluationWhite = evaluationWhite;
             this.mateWhite = mateWhite;
             this.depth = depth;
             this.rank = rank;
+            this.principalVariation = principalVariation == null
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(principalVariation));
         }
     }
 
@@ -362,7 +367,6 @@ final class LocalStockfishEngine {
             throw new IOException(lastError.isEmpty()
                     ? "Stockfish local ainda não está pronto" : lastError);
         }
-
         synchronized (ENGINE_LOCK) {
             if (disabled || !ready || !StockfishNative.nativeIsRunning()) {
                 throw new IOException("Stockfish local não está em execução");
@@ -370,42 +374,15 @@ final class LocalStockfishEngine {
             drainOutput();
             String[] fenFields = fen.trim().split("\\s+");
             boolean whiteToMove = fenFields.length > 1 && "w".equals(fenFields[1]);
-            long hardDeadline = SystemClock.elapsedRealtime() + Math.max(2000L, timeoutMs);
-            long usableBudget = Math.max(1200L, timeoutMs - 900L);
-            long primaryBudget = multiPv > 1
-                    ? Math.max(1000L, usableBudget * 68L / 100L) : usableBudget;
-            long alternativesBudget = multiPv > 1
-                    ? Math.max(0L, usableBudget - primaryBudget) : 0L;
-
+            long budget = Math.max(900L, timeoutMs - 350L);
+            long hardDeadline = SystemClock.elapsedRealtime() + Math.max(1800L, timeoutMs);
             send("ucinewgame");
-            Analysis primary = runSearchPass(
-                    fen, whiteToMove, depth, 1, primaryBudget, hardDeadline,
-                    alternativesBudget + 350L, null, listener
+            Analysis result = runSearchPass(
+                    fen, whiteToMove, depth, multiPv, budget,
+                    hardDeadline, 200L, null, listener
             );
-            if (!primary.complete || multiPv == 1 || alternativesBudget < 600L) {
-                if (listener != null) listener.onProgress(primary);
-                return primary;
-            }
-
-            try {
-                Analysis alternatives = runSearchPass(
-                        fen, whiteToMove, depth, multiPv, alternativesBudget,
-                        hardDeadline, 250L, primary, listener
-                );
-                Analysis combined = mergeSearchResults(primary, alternatives, multiPv);
-                if (listener != null) listener.onProgress(combined);
-                return combined;
-            } catch (InterruptedException interrupted) {
-                throw interrupted;
-            } catch (Throwable error) {
-                // The primary single-PV result is already complete. If the optional
-                // alternatives pass fails, preserve that best move instead of
-                // discarding it and falling back to a weaker remote response.
-                Log.w(TAG, "MultiPV alternatives pass failed; keeping the stronger primary line",
-                        error);
-                if (listener != null) listener.onProgress(primary);
-                return primary;
-            }
+            if (listener != null) listener.onProgress(result);
+            return result;
         }
     }
 
@@ -542,7 +519,7 @@ final class LocalStockfishEngine {
         ArrayList<Line> selected = new ArrayList<>();
         Line best = primary.lines.get(0);
         selected.add(new Line(best.move, best.evaluationWhite, best.mateWhite,
-                best.depth, 1));
+                best.depth, 1, best.principalVariation));
 
         if (alternatives != null && alternatives.lines != null) {
             for (Line candidate : alternatives.lines) {
@@ -556,7 +533,8 @@ final class LocalStockfishEngine {
                 }
                 if (duplicate) continue;
                 selected.add(new Line(candidate.move, candidate.evaluationWhite,
-                        candidate.mateWhite, candidate.depth, selected.size() + 1));
+                        candidate.mateWhite, candidate.depth, selected.size() + 1,
+                        candidate.principalVariation));
                 if (selected.size() >= maximumLines) break;
             }
         }
@@ -584,6 +562,7 @@ final class LocalStockfishEngine {
         String scoreType = "";
         int scoreValue = Integer.MIN_VALUE;
         String move = "";
+        ArrayList<String> principalVariation = new ArrayList<>();
 
         for (int index = 1; index < tokens.length; index++) {
             String token = tokens[index];
@@ -595,7 +574,14 @@ final class LocalStockfishEngine {
                 scoreType = tokens[++index];
                 scoreValue = parseInt(tokens[++index], Integer.MIN_VALUE);
             } else if ("pv".equals(token) && index + 1 < tokens.length) {
-                move = tokens[index + 1];
+                // Keep the full UCI principal variation. PV[0] is the move
+                // for the side to move; PV[1] is the predicted opposing reply.
+                for (int pvIndex = index + 1; pvIndex < tokens.length; pvIndex++) {
+                    String pvMove = tokens[pvIndex].toLowerCase(java.util.Locale.US);
+                    if (!isUciMove(pvMove)) break;
+                    principalVariation.add(pvMove);
+                }
+                if (!principalVariation.isEmpty()) move = principalVariation.get(0);
                 break;
             }
         }
@@ -616,7 +602,8 @@ final class LocalStockfishEngine {
             if (!whiteToMove) mateWhite = -mateWhite;
         }
 
-        return new Line(move.toLowerCase(), evaluationWhite, mateWhite, depth, rank);
+        return new Line(move.toLowerCase(java.util.Locale.US), evaluationWhite,
+                mateWhite, depth, rank, principalVariation);
     }
 
     private static Analysis snapshot(Map<Integer, Line> latest, int depth,
