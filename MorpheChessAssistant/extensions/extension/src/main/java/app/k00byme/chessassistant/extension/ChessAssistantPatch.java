@@ -2992,7 +2992,9 @@ public final class ChessAssistantPatch {
             canvas.drawPath(arrow, paint);
         }
 
-private static int dp(Context context, int value) {
+    }
+
+    private static int dp(Context context, int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
