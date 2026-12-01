@@ -1,10 +1,10 @@
-name: Build Morphe Chess Assistant
-run-name: Build Chess Assistant Stockfish 19 - Coach Icons + Green/Purple arrows
+name: Build Android Script Chess Assistant
+run-name: Build BEST Chess Assistant 14.5.5 for Chess.com Android
 
 on:
   push:
     branches:
-      - chess-assistant-mirror
+      - chess-script-14-5-5-rebuild
   workflow_dispatch:
 
 permissions:
@@ -29,102 +29,45 @@ jobs:
         with:
           gradle-version: "9.9.1"
 
-      - name: Set up Android SDK and NDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
           accept-android-sdk-licenses: true
 
-      - name: Install CMake and Android NDK
+      - name: Install Android 36 build tools
         run: |
           set -euo pipefail
           set +o pipefail
           yes | sdkmanager --licenses
           set -o pipefail
-          sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
-          echo "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Fetch pinned Stockfish 19 source and NNUE network
+      - name: Fetch pinned Stockfish 19 Lite WebAssembly runtime
         run: |
           set -euo pipefail
-          git clone --filter=blob:none https://github.com/chesswow/stockfish.git "$RUNNER_TEMP/chesswow-stockfish"
-          git -C "$RUNNER_TEMP/chesswow-stockfish" checkout --detach 028e24b5d52bf652fba036084d9a7040d4020111
-          cd "$RUNNER_TEMP/chesswow-stockfish"
-          ./fetch-net.sh
-          echo "1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2  net/nn-1a298aa575a0.nnue" | sha256sum --check
-          echo "STOCKFISH_SOURCE_COMMIT=028e24b5d52bf652fba036084d9a7040d4020111" >> "$GITHUB_ENV"
-
-      - name: Build Stockfish 19 JNI libraries for Android
-        run: |
-          set -euo pipefail
-          STOCKFISH="$RUNNER_TEMP/chesswow-stockfish"
-          NDK="$ANDROID_HOME/ndk/28.2.13676358"
-          DEST="$GITHUB_WORKSPACE/MorpheChessAssistant/patches/src/main/resources/native-stockfish"
+          DEST="MorpheChessAssistant/patches/src/main/resources/chess-assistant"
           mkdir -p "$DEST"
+          curl --fail --location --retry 3 \
+            "https://unpkg.com/stockfish@19.0.1/bin/stockfish-19-lite-single.js" \
+            --output "$DEST/stockfish-19-lite-single.js"
+          curl --fail --location --retry 3 \
+            "https://unpkg.com/stockfish@19.0.1/bin/stockfish-19-lite-single.wasm" \
+            --output "$DEST/stockfish-19-lite-single.wasm"
+          test -s "$DEST/stockfish-19-lite-single.js"
+          test -s "$DEST/stockfish-19-lite-single.wasm"
+          sha256sum "$DEST/stockfish-19-lite-single.js" "$DEST/stockfish-19-lite-single.wasm"
 
-          for ABI in arm64-v8a armeabi-v7a; do
-            BUILD="$RUNNER_TEMP/stockfish-build-$ABI"
-            cmake -S "$STOCKFISH/android" -B "$BUILD" \
-              -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-              -DANDROID_ABI="$ABI" \
-              -DANDROID_PLATFORM=android-26 \
-              -DANDROID_STL=c++_static \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DSTOCKFISH_DIR="$STOCKFISH/src"
-            cmake --build "$BUILD" --config Release --parallel 2
-
-            LIBRARY="$(find "$BUILD" -type f -name libchesswow_stockfish.so -print -quit)"
-            test -n "$LIBRARY"
-            mkdir -p "$DEST/$ABI"
-            cp "$LIBRARY" "$DEST/$ABI/libchesswow_stockfish.so"
-            file "$DEST/$ABI/libchesswow_stockfish.so"
-            sha256sum "$DEST/$ABI/libchesswow_stockfish.so"
-          done
-
-          cp "$STOCKFISH/net/nn-1a298aa575a0.nnue" "$DEST/nn-1a298aa575a0.nnue"
-          cp "$STOCKFISH/COPYING" "$DEST/COPYING"
-          cp "$STOCKFISH/AUTHORS" "$DEST/AUTHORS"
-          cat > "$DEST/STOCKFISH-SOURCE.txt" <<'EOF'
-          Stockfish 19 source corresponding to the included native libraries:
-          https://github.com/chesswow/stockfish/tree/028e24b5d52bf652fba036084d9a7040d4020111
-          Upstream Stockfish tag: sf_19
-          Upstream source commit: edb0d9db6731067ec50ce619ff372b463bc4dd5d
-          License: GNU General Public License version 3 or later (GPL-3.0-or-later).
-          The NNUE network is the unchanged Stockfish 19 network nn-1a298aa575a0.nnue.
-          EOF
-          echo "NNUE_SHA256=1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2" >> "$GITHUB_ENV"
-
-      - name: Verify native payload before packaging
+      - name: Verify JavaScript and Android adapter sources
         run: |
           set -euo pipefail
-          PAYLOAD="MorpheChessAssistant/patches/src/main/resources/native-stockfish"
-          test -s "$PAYLOAD/arm64-v8a/libchesswow_stockfish.so"
-          test -s "$PAYLOAD/armeabi-v7a/libchesswow_stockfish.so"
-          test -s "$PAYLOAD/nn-1a298aa575a0.nnue"
-          test -s "$PAYLOAD/COPYING"
-          test -s "$PAYLOAD/AUTHORS"
-          test -s "$PAYLOAD/STOCKFISH-SOURCE.txt"
-          test "$(sha256sum "$PAYLOAD/nn-1a298aa575a0.nnue" | cut -d' ' -f1)" = "$NNUE_SHA256"
-
-          COACH_ICONS="MorpheChessAssistant/patches/src/main/resources/coach-icons"
-          for ICON in brilliant great best excellent good book inaccuracy mistake miss blunder forced; do
-            test -s "$COACH_ICONS/$ICON.xml"
-          done
-          test -s "$COACH_ICONS/ATTRIBUTION.txt"
-          readelf -h "$PAYLOAD/arm64-v8a/libchesswow_stockfish.so" | grep -q "AArch64"
-          readelf -h "$PAYLOAD/armeabi-v7a/libchesswow_stockfish.so" | grep -q "ARM"
-
-          LLVM_NM="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
-          for ABI in arm64-v8a armeabi-v7a; do
-            LIBRARY="$PAYLOAD/$ABI/libchesswow_stockfish.so"
-            for SYMBOL in \
-              Java_app_chesswow_engine_StockfishNative_nativeStart \
-              Java_app_chesswow_engine_StockfishNative_nativeSend \
-              Java_app_chesswow_engine_StockfishNative_nativeReceive \
-              Java_app_chesswow_engine_StockfishNative_nativeIsRunning; do
-              "$LLVM_NM" -D --defined-only "$LIBRARY" | grep -q "$SYMBOL"
-            done
-          done
+          node --check MorpheChessAssistant/patches/src/main/resources/chess-assistant/ChessAssistant.js
+          grep -q "AndroidChessBridge.playUci" MorpheChessAssistant/patches/src/main/resources/chess-assistant/ChessAssistant.js
+          grep -q "window.__nativeOpenPanel" MorpheChessAssistant/patches/src/main/resources/chess-assistant/ChessAssistant.js
+          grep -q "AndroidChessBridge.httpRequest" MorpheChessAssistant/patches/src/main/resources/chess-assistant/index.html
+          grep -q "setTouchRegions" MorpheChessAssistant/patches/src/main/resources/chess-assistant/ChessAssistant.js
+          grep -q "BEST Cheat" MorpheChessAssistant/patches/src/main/resources/chess-assistant/ANDROID-ADAPTATION.txt
+          test -s MorpheChessAssistant/extensions/extension/src/main/java/app/k00byme/chessassistant/extension/MobileScriptAssistant.java
 
       - name: Build Morphe bundle
         working-directory: MorpheChessAssistant
@@ -132,26 +75,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gradle buildAndroid --no-daemon
 
-      - name: Verify native resources are in the .mpp
+      - name: Verify generated MPP
         run: |
           set -euo pipefail
           MPP="$(find MorpheChessAssistant/patches/build/libs -type f -name '*.mpp' -print -quit)"
           test -n "$MPP"
-          unzip -l "$MPP" | grep -q 'native-stockfish/arm64-v8a/libchesswow_stockfish.so'
-          unzip -l "$MPP" | grep -q 'native-stockfish/armeabi-v7a/libchesswow_stockfish.so'
-          unzip -l "$MPP" | grep -q 'native-stockfish/nn-1a298aa575a0.nnue'
-          unzip -l "$MPP" | grep -q 'native-stockfish/STOCKFISH-SOURCE.txt'
-          for ICON in brilliant great best excellent good book inaccuracy mistake miss blunder forced; do
-            unzip -l "$MPP" | grep -q "coach-icons/$ICON.xml"
-          done
-          unzip -l "$MPP" | grep -q 'coach-icons/ATTRIBUTION.txt'
           unzip -t "$MPP"
+          unzip -l "$MPP" | grep -q 'chess-assistant/index.html'
+          unzip -l "$MPP" | grep -q 'chess-assistant/ChessAssistant.js'
+          unzip -l "$MPP" | grep -q 'extensions/extension.mpe'
           sha256sum "$MPP"
 
-      - name: Upload .mpp artifact
+      - name: Upload MPP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: chess-assistant-morphe-mpp-stockfish19
+          name: chess-assistant-best-script-14.5.5
           path: MorpheChessAssistant/patches/build/libs/*.mpp
           if-no-files-found: error
           compression-level: 0

@@ -1,0 +1,28 @@
+BEST Cheat for Chess.com & Lichess — Android adaptation
+Source version: 14.5.5
+Original author: Ech0
+Original license: MIT
+
+This patch embeds the supplied userscript as a WebView runtime and adapts the
+host-specific board boundary for Chess.com Android 4.10.28-googleplay.
+
+Android adapter responsibilities:
+- Reads the native ChessBoardView FEN and board orientation.
+- Supplies the player side, clocks when exposed by the app, and live-game state.
+- Sends legal UCI moves to the native board as normal board touch input.
+- Keeps the transparent WebView drawing layer click-through outside menu controls.
+- Provides a movable native floating bubble to open/close the script menu.
+
+The source script's original engine selection, analysis, MultiPV, move grading,
+humanized selection/timing, Maia-3 runtime, opening resources, evaluation UI,
+and settings UI remain in the bundled JavaScript. The main-loop interval is
+adjusted for mobile and the default panel layout is changed to one column.
+The Android host uses the script's own ChessMini legal-move generator against
+the FEN obtained from the native board.
+
+Promotion selection is completed by the player after the target square is
+tapped; the Android board's promotion dialog remains native.
+
+The script is intended for the Chess.com Android activities declared in the
+Morphe patch. Lichess website DOM/WebSocket adapters are not part of this
+Android native target.

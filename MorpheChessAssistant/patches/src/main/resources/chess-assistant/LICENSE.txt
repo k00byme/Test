@@ -1,12 +1,6 @@
-Chess.com Coach Icons (Play vs Computer), version 2.0.0
-Original author: Bjorn Nicolaij
-Source: https://greasyfork.org/en/scripts/603910-chess-com-coach-icons-play-vs-computer/code
-License: MIT
-Adaptation: the original inline SVG icon fragments and CLASSES color/tint definitions are ported to Android VectorDrawable assets. Classification and engine control remain in this Android patch.
-
 MIT License
 
-Copyright (c) 2026 Bjorn Nicolaij
+Copyright (c) 2026 Ech0
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

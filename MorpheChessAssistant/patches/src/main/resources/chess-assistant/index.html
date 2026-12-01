@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<style>
+html,body {
+  margin:0; padding:0; width:100%; height:100%;
+  overflow:hidden; background:transparent !important;
+  color-scheme:dark; -webkit-tap-highlight-color:transparent;
+  user-select:none; -webkit-user-select:none;
+}
+#board {
+  position:absolute; display:none; box-sizing:border-box;
+  background:transparent !important; border:0; margin:0; padding:0;
+  overflow:visible; z-index:50; pointer-events:none !important;
+}
+#board * { pointer-events:none !important; }
+#board .board-highlight, #board svg, #board canvas, #board div {
+  pointer-events:none !important;
+}
+</style>
+</head>
+<body>
+<chess-board id="board" class="board" aria-hidden="true"></chess-board>
+<script>
+(function () {
+  "use strict";
+  const board = document.getElementById("board");
+  window.__nativeSnapshot = {
+    fen:null, turn:"w", playingAs:1, flipped:false, playing:false, gameOver:false,
+    boardLeft:0, boardTop:0, boardWidth:0, boardHeight:0,
+    clockWhite:null, clockBlack:null, incrementMs:0
+  };
+
+  const game = {
+    getFEN: () => window.__nativeSnapshot.fen || null,
+    getTurn: () => window.__nativeSnapshot.turn || "w",
+    getPlayingAs: () => window.__nativeSnapshot.playingAs || 1,
+    getLegalMoves: () => [],
+    isPlaying: () => !!window.__nativeSnapshot.playing,
+    isViewingLive: () => true,
+    isGameOver: () => !!window.__nativeSnapshot.gameOver,
+    getTimeControl: () => ({ increment: (window.__nativeSnapshot.incrementMs || 0) / 1000 }),
+    clocks: null
+  };
+  board.game = game;
+  window.__nativeGameProxy = game;
+
+  window.__nativeSetSnapshot = function (snapshot) {
+    if (!snapshot || typeof snapshot !== "object") return;
+    window.__nativeSnapshot = snapshot;
+    game.clocks = (typeof snapshot.clockWhite === "number" && typeof snapshot.clockBlack === "number")
+      ? { white:snapshot.clockWhite, black:snapshot.clockBlack }
+      : null;
+    const hasBoard = !!snapshot.fen && snapshot.boardWidth > 0 && snapshot.boardHeight > 0;
+    board.style.display = hasBoard ? "block" : "none";
+    if (hasBoard) {
+      board.style.left = Number(snapshot.boardLeft || 0) + "px";
+      board.style.top = Number(snapshot.boardTop || 0) + "px";
+      board.style.width = Number(snapshot.boardWidth || 0) + "px";
+      board.style.height = Number(snapshot.boardHeight || 0) + "px";
+      board.classList.toggle("flipped", !!snapshot.flipped);
+    }
+  };
+
+  window.__nativeSyncMenuState = function () {
+    const bridge = window.AndroidChessBridge;
+    if (bridge) bridge.setMenuOpen(false);
+  };
+
+  const pending = new Map();
+  let sequence = 0;
+
+  window.GM_getValue = function (key, fallback) {
+    try {
+      const raw = localStorage.getItem(String(key));
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch (_) { return fallback; }
+  };
+  window.GM_setValue = function (key, value) {
+    try { localStorage.setItem(String(key), JSON.stringify(value)); } catch (_) {}
+  };
+  window.GM_getResourceText = function (name) {
+    try {
+      if (!window.AndroidChessBridge) return null;
+      const value = window.AndroidChessBridge.getResourceText(String(name || ""));
+      return value ? String(value) : null;
+    } catch (_) { return null; }
+  };
+
+  window.__nativeHttpResult = function (id, status, responseText, finalUrl, headers) {
+    const opts = pending.get(String(id));
+    if (!opts) return;
+    pending.delete(String(id));
+    const result = {
+      status:Number(status || 0),
+      responseText:String(responseText || ""),
+      response:String(responseText || ""),
+      finalUrl:String(finalUrl || opts.url || ""),
+      responseHeaders:String(headers || ""),
+      readyState:4
+    };
+    try {
+      if (result.status > 0 && typeof opts.onload === "function") opts.onload(result);
+      else if (typeof opts.onerror === "function") opts.onerror(result);
+    } catch (_) {}
+  };
+  window.__nativeHttpAbort = function (id) {
+    const opts = pending.get(String(id));
+    pending.delete(String(id));
+    try { if (opts && typeof opts.onabort === "function") opts.onabort({type:"abort"}); } catch (_) {}
+  };
+  window.__nativeHttpProgress = function (id, loaded, total) {
+    const opts = pending.get(String(id));
+    if (!opts || typeof opts.onprogress !== "function") return;
+    try {
+      opts.onprogress({loaded:Number(loaded||0), total:Number(total||0),
+        lengthComputable:Number(total||0)>0});
+    } catch (_) {}
+  };
+
+  window.GM_xmlhttpRequest = function (options) {
+    const opts = options || {};
+    const id = "gm-" + (++sequence) + "-" + Date.now();
+    const method = String(opts.method || "GET").toUpperCase();
+    const responseType = String(opts.responseType || "text").toLowerCase();
+
+    // Stockfish 19 Lite WASM is bundled with the patch and returned from app assets.
+    // Other model binaries stream through WebView XHR directly into ArrayBuffers.
+    if (responseType === "arraybuffer" || responseType === "blob") {
+      const wasmUrl = String(opts.url || "");
+      if (responseType === "arraybuffer" && wasmUrl.indexOf("stockfish-19-lite-single.wasm") >= 0) {
+        try {
+          const encoded = window.AndroidChessBridge?.getResourceBase64("stockfish-19-lite-single.wasm") || "";
+          if (encoded) {
+            const raw = atob(encoded);
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+            try {
+              if (typeof opts.onprogress === "function") opts.onprogress({
+                loaded:bytes.byteLength, total:bytes.byteLength, lengthComputable:true
+              });
+              if (typeof opts.onload === "function") opts.onload({
+                status:200, response:bytes.buffer, responseText:"",
+                finalUrl:wasmUrl, responseHeaders:"", readyState:4
+              });
+            } catch (_) {}
+            return {abort:() => {}};
+          }
+        } catch (_) {}
+      }
+      const xhr = new XMLHttpRequest();
+      try {
+        xhr.open(method, String(opts.url || ""), true);
+        if (opts.timeout) xhr.timeout = Number(opts.timeout);
+        if (opts.responseType) xhr.responseType = opts.responseType;
+        const headers = opts.headers || {};
+        Object.keys(headers).forEach(k => xhr.setRequestHeader(k, String(headers[k])));
+        xhr.onprogress = e => {
+          try { if (typeof opts.onprogress === "function") opts.onprogress({
+            loaded:e.loaded, total:e.total, lengthComputable:e.lengthComputable
+          }); } catch (_) {}
+        };
+        xhr.onload = () => {
+          const response = xhr.response;
+          const result = {
+            status:xhr.status, response,
+            responseText:"", finalUrl:xhr.responseURL || opts.url,
+            responseHeaders:xhr.getAllResponseHeaders(), readyState:xhr.readyState
+          };
+          try { if (typeof opts.onload === "function") opts.onload(result); } catch (_) {}
+        };
+        xhr.onerror = () => { try { if (typeof opts.onerror === "function") opts.onerror({type:"error"}); } catch (_) {} };
+        xhr.ontimeout = () => { try { if (typeof opts.ontimeout === "function") opts.ontimeout({type:"timeout"}); } catch (_) {} };
+        xhr.onabort = () => { try { if (typeof opts.onabort === "function") opts.onabort({type:"abort"}); } catch (_) {} };
+        xhr.send(opts.data === undefined ? null : opts.data);
+        return {abort:() => { try { xhr.abort(); } catch (_) {} }};
+      } catch (error) {
+        try { if (typeof opts.onerror === "function") opts.onerror(error); } catch (_) {}
+        return {abort:() => {}};
+      }
+    }
+
+    pending.set(id, opts);
+    try {
+      const bridge = window.AndroidChessBridge;
+      if (!bridge) throw new Error("Android bridge unavailable");
+      const headers = JSON.stringify(opts.headers || {});
+      const data = opts.data === undefined || opts.data === null
+        ? "" : (typeof opts.data === "string" ? opts.data : JSON.stringify(opts.data));
+      bridge.httpRequest(id, method, String(opts.url || ""), headers, data, Number(opts.timeout || 15000));
+    } catch (error) {
+      pending.delete(id);
+      try { if (typeof opts.onerror === "function") opts.onerror(error); } catch (_) {}
+    }
+    return {abort:() => {
+      pending.delete(id);
+      try { window.AndroidChessBridge?.abortRequest(id); } catch (_) {}
+    }};
+  };
+
+  window.unsafeWindow = window;
+  try {
+    if (localStorage.getItem("bot_cc_isMini") === null) {
+      localStorage.setItem("bot_cc_isMini", "true");
+    }
+  } catch (_) {}
+})();
+</script>
+<script src="ChessAssistant.js"></script>
+</body>
+</html>
