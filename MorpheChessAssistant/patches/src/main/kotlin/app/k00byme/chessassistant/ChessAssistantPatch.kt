@@ -1,6 +1,7 @@
 package app.k00byme.chessassistant
 
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceFile
 import com.android.tools.smali.dexlib2.Opcode
