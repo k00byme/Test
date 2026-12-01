@@ -7177,7 +7177,7 @@ self.onmessage = async (ev) => {
 
     function playMove(move) {
         const game = getActiveGame();
-        if (!game || !isUserTurn(game) || !isUciMove(move)) return;
+        if (!game || !isUserTurn(game) || !/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(String(move || ""))) return;
         const currentRaw = getRawBoardFEN();
         if (currentRaw && sanitizeFEN(currentRaw).split(" ")[0] !== state.lastSentFEN.split(" ")[0]) return;
         const legal = typeof game.getLegalMoves === "function" ? game.getLegalMoves() : [];
