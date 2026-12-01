@@ -8831,6 +8831,7 @@ function applyMenuPosition() {
                 justify-content: space-between;
                 align-items: center;
                 cursor: move;
+                touch-action: none;
                 height: 38px;
                 flex-shrink: 0;
                 user-select: none;
@@ -8863,6 +8864,7 @@ function applyMenuPosition() {
                 border: none;
                 outline: none;
                 padding: 0;
+                touch-action: manipulation;
             }
             #minBtn:hover { background: rgba(255,255,255,0.18); }
 
@@ -10601,6 +10603,13 @@ function applyMenuPosition() {
             }
         };
         state.ui.minBtn.onclick = (e) => { e.stopPropagation(); toggleMin(); };
+        // Android WebView emits touch events for taps; handle them directly so
+        // minimizing does not depend on desktop-style synthesized click events.
+        state.ui.minBtn.addEventListener("touchend", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleMin();
+        }, { passive: false });
         window.__nativeOpenPanel = () => {
             if (!state.ui?.panel) return;
             if (state.ui.panel.classList.contains("minified")) toggleMin();
@@ -10722,6 +10731,54 @@ function applyMenuPosition() {
         };
 
         state.ui.selMenuPos.onchange = (e) => { saveSetting("menuPosition", e.target.value); applyMenuPosition(); };
+
+        // Native touch drag support for Android WebView. Keep the existing
+        // mouse handler for desktop environments.
+        let headerTouchDrag = null;
+        state.ui.header.addEventListener("touchstart", (e) => {
+            if (!e.touches || e.touches.length !== 1) return;
+            const target = e.target;
+            if (target && (target.id === "minBtn" || target.id === "btnVisuals"
+                    || (target.closest && target.closest("#minBtn, #btnVisuals")))) return;
+            const touch = e.touches[0];
+            e.preventDefault();
+            if (state.ui.panel.classList.contains("minified")) return;
+            if (settings.menuPosition !== "custom") {
+                saveSetting("menuPosition", "custom");
+                if (state.ui.selMenuPos) state.ui.selMenuPos.value = "custom";
+            }
+            headerTouchDrag = {
+                id: touch.identifier,
+                offsetX: touch.clientX - state.ui.panel.offsetLeft,
+                offsetY: touch.clientY - state.ui.panel.offsetTop
+            };
+        }, { passive: false });
+        state.ui.header.addEventListener("touchmove", (e) => {
+            if (!headerTouchDrag || !e.touches) return;
+            const touch = Array.from(e.touches).find(t => t.identifier === headerTouchDrag.id);
+            if (!touch) return;
+            e.preventDefault();
+            const panel = state.ui.panel;
+            let x = touch.clientX - headerTouchDrag.offsetX;
+            let y = touch.clientY - headerTouchDrag.offsetY;
+            x = Math.max(0, Math.min(x, window.innerWidth - panel.offsetWidth));
+            y = Math.max(0, Math.min(y, window.innerHeight - panel.offsetHeight));
+            panel.style.left = x + "px";
+            panel.style.top = y + "px";
+            panel.style.right = "auto";
+            panel.style.bottom = "auto";
+            const sKey = getSiteKey();
+            try { GM_setValue(`bot_${sKey}_pX`, x); GM_setValue(`bot_${sKey}_pY`, y); } catch(_) {}
+            lsSet(`bot_${sKey}_pX`, x);
+            lsSet(`bot_${sKey}_pY`, y);
+        }, { passive: false });
+        const finishHeaderTouchDrag = (e) => {
+            if (!headerTouchDrag) return;
+            if (e && e.changedTouches && !Array.from(e.changedTouches).some(t => t.identifier === headerTouchDrag.id)) return;
+            headerTouchDrag = null;
+        };
+        state.ui.header.addEventListener("touchend", finishHeaderTouchDrag, { passive: false });
+        state.ui.header.addEventListener("touchcancel", finishHeaderTouchDrag, { passive: false });
 
         state.ui.header.onmousedown = (e) => {
             if (e.target.id === "minBtn" || e.target.id === "btnVisuals") return;
