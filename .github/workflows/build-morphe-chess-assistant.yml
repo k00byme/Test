@@ -64,7 +64,7 @@ jobs:
           node --check MorpheChessAssistant/patches/src/main/resources/chess-assistant/ChessAssistant.js
           grep -q "AndroidChessBridge.playUci" MorpheChessAssistant/patches/src/main/resources/chess-assistant/ChessAssistant.js
           grep -q "window.__nativeOpenPanel" MorpheChessAssistant/patches/src/main/resources/chess-assistant/ChessAssistant.js
-          grep -q "AndroidChessBridge.httpRequest" MorpheChessAssistant/patches/src/main/resources/chess-assistant/index.html
+          grep -q "bridge.httpRequest" MorpheChessAssistant/patches/src/main/resources/chess-assistant/index.html
           grep -q "setTouchRegions" MorpheChessAssistant/patches/src/main/resources/chess-assistant/ChessAssistant.js
           grep -q "BEST Cheat" MorpheChessAssistant/patches/src/main/resources/chess-assistant/ANDROID-ADAPTATION.txt
           test -s MorpheChessAssistant/extensions/extension/src/main/java/app/k00byme/chessassistant/extension/MobileScriptAssistant.java
