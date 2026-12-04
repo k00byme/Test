@@ -1,20 +1,22 @@
 name: Preserve functional Gboard MPP snapshot
 
 on:
-  push:
+  pull_request:
     branches:
-      - archive/gboard-functional-mpp-2026-12-04
-    paths:
-      - .github/workflows/preserve-functional-gboard-mpp.yml
+      - main
+    types:
+      - opened
+      - synchronize
 
 permissions:
   contents: write
 
 jobs:
   preserve:
+    if: github.event.pull_request.head.ref == 'archive/gboard-functional-mpp-2026-12-04'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out snapshot branch
+      - name: Check out the snapshot branch
         uses: actions/checkout@v4
         with:
           ref: archive/gboard-functional-mpp-2026-12-04
@@ -44,7 +46,7 @@ jobs:
           cat > Gboard/Snapshots/README.md <<'EOF'
           # Gboard MPP snapshot — 2026-12-04
 
-          Preserved copy of the split Gboard patch package.
+          Frozen copy of the split Gboard patch package.
 
           - File: `GBOARD_LAYOUT_SHORTCUT_SPLIT_2026-12-04.mpp`
           - Size: 28,151 bytes
@@ -53,7 +55,7 @@ jobs:
           - Source workflow run: `47374874304`
           - Source commit: `c1dde04addea60f30f7a4ee1c961b52a754d80ed`
 
-          This archive is a frozen copy. Continue development on a different branch and do not overwrite this snapshot.
+          Keep this snapshot unchanged. Continue future development on a separate branch.
           EOF
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
