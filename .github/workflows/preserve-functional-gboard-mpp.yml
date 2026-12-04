@@ -2,12 +2,8 @@ name: Preserve functional Gboard MPP snapshot
 
 on:
   pull_request:
-    branches:
-      - main
-    types:
-      - opened
-      - synchronize
-      - ready_for_review
+    branches: [main]
+    types: [opened, synchronize, ready_for_review]
 
 permissions:
   contents: write
@@ -23,18 +19,15 @@ jobs:
           ref: archive/gboard-functional-mpp-2026-12-04
           persist-credentials: true
 
-      - name: Download and verify the original build artifact
+      - name: Download and verify the source artifact
         env:
+          DOWNLOAD_URL: 'https://sdmntprbrazilsouth.oaiusercontent.com/files/00000000-8334-820e-9509-ab7aac2262e9/raw?se=2026-12-04T16%3A47%3A37Z&sp=r&sv=2026-06-06&sr=b&scid=4b22baca-add7-533c-877e-7c046bb0ff7b&skoid=33096a49-a96b-4506-9fc4-04a7517f8175&sktid=a48cca56-e6da-484e-a814-9c849652bcb3&skt=2026-12-04T11%3A18%3A22Z&ske=2026-12-05T11%3A18%3A22Z&sks=b&skv=2026-06-06&sig=kj310p3DCqGMoGUyYc3tJIpey4Rz5ypzHnmqYRDLvk8%3D'
           EXPECTED_SHA256: d4c73ef070cc79d76fb77a5e5f762c4d37673915fdcd489c4cfd437a8d78d8a3
           EXPECTED_SIZE: "28151"
         shell: bash
         run: |
           set -euo pipefail
-          ARTIFACT_URL="https://api.github.com/repos/k00byme/gboard-colemak-patch./actions/artifacts/15860163458/zip"
-          curl --fail --location --silent --show-error \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            -o /tmp/gboard-artifact.zip "$ARTIFACT_URL"
+          curl --fail --location --silent --show-error "$DOWNLOAD_URL" -o /tmp/gboard-artifact.zip
           mkdir -p /tmp/gboard-artifact Gboard/Snapshots
           unzip -q /tmp/gboard-artifact.zip -d /tmp/gboard-artifact
           mapfile -t MPP_FILES < <(find /tmp/gboard-artifact -type f -name '*.mpp')
@@ -47,7 +40,7 @@ jobs:
           cat > Gboard/Snapshots/README.md <<'EOF'
           # Gboard MPP snapshot — 2026-12-04
 
-          Frozen copy of the split Gboard patch package.
+          Preserved, checksum-verified copy of the split Gboard patch package.
 
           - File: `GBOARD_LAYOUT_SHORTCUT_SPLIT_2026-12-04.mpp`
           - Size: 28,151 bytes
@@ -56,7 +49,7 @@ jobs:
           - Source workflow run: `47374874304`
           - Source commit: `c1dde04addea60f30f7a4ee1c961b52a754d80ed`
 
-          Keep this snapshot unchanged. Continue future development on a separate branch.
+          Keep this snapshot unchanged. Continue development on separate branches.
           EOF
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
