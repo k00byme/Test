@@ -1,0 +1,62 @@
+name: Preserve functional Gboard MPP snapshot
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - Gboard/Snapshots/.preserve-gboard-trigger
+
+permissions:
+  contents: write
+
+jobs:
+  preserve:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the backup repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: true
+
+      - name: Download and verify the original build artifact
+        env:
+          EXPECTED_SHA256: d4c73ef070cc79d76fb77a5e5f762c4d37673915fdcd489c4cfd437a8d78d8a3
+          EXPECTED_SIZE: "28151"
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARTIFACT_URL="https://api.github.com/repos/k00byme/gboard-colemak-patch./actions/artifacts/15860163458/zip"
+          curl --fail --location --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -o /tmp/gboard-artifact.zip "$ARTIFACT_URL"
+          mkdir -p /tmp/gboard-artifact Gboard/Snapshots
+          unzip -q /tmp/gboard-artifact.zip -d /tmp/gboard-artifact
+          mapfile -t MPP_FILES < <(find /tmp/gboard-artifact -type f -name '*.mpp')
+          test "${#MPP_FILES[@]}" -eq 1
+          cp "${MPP_FILES[0]}" Gboard/Snapshots/GBOARD_LAYOUT_SHORTCUT_SPLIT_2026-12-04.mpp
+          ACTUAL_SHA256="$(sha256sum Gboard/Snapshots/GBOARD_LAYOUT_SHORTCUT_SPLIT_2026-12-04.mpp | awk '{print $1}')"
+          ACTUAL_SIZE="$(stat -c '%s' Gboard/Snapshots/GBOARD_LAYOUT_SHORTCUT_SPLIT_2026-12-04.mpp)"
+          test "$ACTUAL_SHA256" = "$EXPECTED_SHA256"
+          test "$ACTUAL_SIZE" = "$EXPECTED_SIZE"
+          cat > Gboard/Snapshots/README.md <<'EOF'
+          # Gboard MPP snapshot — 2026-12-04
+
+          Frozen copy of the split Gboard patch package.
+
+          - File: `GBOARD_LAYOUT_SHORTCUT_SPLIT_2026-12-04.mpp`
+          - Size: 28,151 bytes
+          - SHA-256: `d4c73ef070cc79d76fb77a5e5f762c4d37673915fdcd489c4cfd437a8d78d8a3`
+          - Source repository: `k00byme/gboard-colemak-patch.`
+          - Source workflow run: `47374874304`
+          - Source commit: `c1dde04addea60f30f7a4ee1c961b52a754d80ed`
+
+          Keep this snapshot unchanged. Continue future development on a separate branch.
+          EOF
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Gboard/Snapshots/GBOARD_LAYOUT_SHORTCUT_SPLIT_2026-12-04.mpp Gboard/Snapshots/README.md
+          git commit -m "Archive functional Gboard shortcut split MPP"
+          git push origin HEAD:main
