@@ -94,6 +94,9 @@ class OverlayService : Service() {
             }.getOrNull() ?: return
             val eval = if (state.mate != 0) "M${state.mate}" else String.format(java.util.Locale.US, "%+.2f", state.evaluation)
             panelStatus.text = "Stockfish 19  •  $eval\n${state.candidates.firstOrNull()?.move ?: "Aguardando análise"}"
+            autoEnabled = intent.getBooleanExtra("auto_enabled", autoEnabled)
+            autoButton.visibility = if (intent.getBooleanExtra("is_bot", false)) View.VISIBLE else View.GONE
+            autoButton.text = if (autoEnabled) "AUTO • LIGADA" else "AUTO • DESLIGADA"
             boardView.setState(state)
         }
     }
@@ -164,13 +167,24 @@ class OverlayService : Service() {
             setOnClickListener { setPanelExpanded(false) }
         }
         val close = Button(this).apply {
-            text = "Fechar painel"
+            text = "Fechar"
             isAllCaps = false
             setOnClickListener { stopSelf() }
+        }
+        autoButton = Button(this).apply {
+            text = "AUTO • DESLIGADA"
+            isAllCaps = false
+            visibility = View.GONE
+            setOnClickListener {
+                autoEnabled = !autoEnabled
+                text = if (autoEnabled) "AUTO • LIGADA" else "AUTO • DESLIGADA"
+                sendBroadcast(Intent(ACTION_AUTO).setPackage("com.chess").putExtra("enabled", autoEnabled))
+            }
         }
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(minimize, LinearLayout.LayoutParams(0, dp(44), 1f))
+            addView(autoButton, LinearLayout.LayoutParams(0, dp(44), 1f))
             addView(close, LinearLayout.LayoutParams(0, dp(44), 1f))
         }
         val expanded = LinearLayout(this).apply {
