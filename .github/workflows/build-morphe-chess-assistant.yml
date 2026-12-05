@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - chess-assistant-mirror
+      - chess-streamer-companion
   workflow_dispatch:
 
 permissions:
