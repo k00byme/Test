@@ -74,7 +74,7 @@ class OverlayService : Service() {
                     val obj = array.optJSONObject(i) ?: continue
                     val uci = obj.optString("move", "")
                     if (Regex("^[a-h][1-8][a-h][1-8][qrbn]?$").matches(uci)) {
-                        moves += MoveCandidate(uci, obj.optString("label", ""))
+                        moves += MoveCandidate(uci, obj.optString("label", ""), obj.optString("predicted_reply", ""))
                     }
                 }
                 BoardOverlayState(
@@ -308,7 +308,7 @@ class OverlayService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private data class MoveCandidate(val move: String, val label: String)
+    private data class MoveCandidate(val move: String, val label: String, val predictedReply: String)
     private data class BoardOverlayState(
         val fen: String, val x: Float, val y: Float, val size: Float,
         val flipped: Boolean, val evaluation: Double, val mate: Int,
@@ -350,6 +350,14 @@ class OverlayService : Service() {
             )
             meterPaint.color = 0xCC111318.toInt()
 
+            s.candidates.firstOrNull()?.let { best ->
+                drawCoachTint(canvas, left, top, square, s.flipped, best.move, 0xFF81B64C.toInt())
+                drawCoachBadge(canvas, left, top, square, s.flipped, "best", best.move.substring(2, 4))
+                if (isUci(best.predictedReply)) {
+                    drawCoachTint(canvas, left, top, square, s.flipped, best.predictedReply, 0xFF81B64C.toInt())
+                    drawCoachBadge(canvas, left, top, square, s.flipped, "best", best.predictedReply.substring(2, 4))
+                }
+            }
             s.candidates.take(2).forEachIndexed { index, candidate ->
                 drawMove(canvas, s, candidate.move, if (index == 0) 0xFF2F73D8.toInt() else 0xFFFFA12B.toInt())
             }
@@ -357,6 +365,10 @@ class OverlayService : Service() {
             else if (isUci(s.specialMove)) drawMove(canvas, s, s.specialMove, 0xFFBD75FF.toInt())
 
             if (s.feedback.isNotBlank() && s.feedbackTo.matches(Regex("[a-h][1-8]"))) {
+                val color = coachColor(s.feedback)
+                if (s.feedbackFrom.matches(Regex("[a-h][1-8]"))) {
+                    drawCoachTint(canvas, left, top, square, s.flipped, s.feedbackFrom + s.feedbackTo, color)
+                }
                 drawCoachBadge(canvas, left, top, square, s.flipped, s.feedback, s.feedbackTo)
             }
         }
@@ -396,6 +408,34 @@ class OverlayService : Service() {
             arrowPaint.alpha = 190
             canvas.drawPath(path, arrowPaint)
             arrowPaint.alpha = 255
+        }
+
+        private fun coachColor(classification: String): Int = when (classification.lowercase()) {
+            "brilliant" -> 0xFF1BACA6.toInt()
+            "great", "great_find" -> 0xFF749BBF.toInt()
+            "inaccuracy" -> 0xFFF7C631.toInt()
+            "mistake" -> 0xFFFFA459.toInt()
+            "miss" -> 0xFFFF7769.toInt()
+            "blunder" -> 0xFFFA412D.toInt()
+            else -> 0xFF81B64C.toInt()
+        }
+
+        private fun drawCoachTint(
+            canvas: Canvas, left: Float, top: Float, square: Float,
+            flipped: Boolean, move: String, color: Int
+        ) {
+            if (!isUci(move)) return
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                this.color = color
+                alpha = 105
+            }
+            val from = squareCenter(move.substring(0, 2), flipped)
+            val to = squareCenter(move.substring(2, 4), flipped)
+            canvas.drawRect(left + from.first * square, top + from.second * square,
+                left + (from.first + 1) * square, top + (from.second + 1) * square, paint)
+            canvas.drawRect(left + to.first * square, top + to.second * square,
+                left + (to.first + 1) * square, top + (to.second + 1) * square, paint)
         }
 
         private fun drawCoachBadge(
