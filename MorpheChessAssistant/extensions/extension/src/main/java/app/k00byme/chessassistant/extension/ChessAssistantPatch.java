@@ -614,6 +614,16 @@ public final class ChessAssistantPatch {
             } else {
                 autoButton = null;
             }
+
+            IntentFilter companionFilter = new IntentFilter();
+            companionFilter.addAction(COMPANION_MODE_ACTION);
+            companionFilter.addAction(COMPANION_AUTO_ACTION);
+            if (Build.VERSION.SDK_INT >= 33) {
+                activity.registerReceiver(companionReceiver, companionFilter, Context.RECEIVER_EXPORTED);
+            } else {
+                activity.registerReceiver(companionReceiver, companionFilter);
+            }
+            companionReceiverRegistered = true;
         }
 
         @Override protected void onAttachedToWindow() {
@@ -626,6 +636,11 @@ public final class ChessAssistantPatch {
         @Override protected void onDetachedFromWindow() {
             closed = true;
             if (ACTIVE_OVERLAY.get() == this) ACTIVE_OVERLAY = new WeakReference<>(null);
+            Activity receiverActivity = activityRef.get();
+            if (companionReceiverRegistered && receiverActivity != null) {
+                try { receiverActivity.unregisterReceiver(companionReceiver); } catch (Throwable ignored) {}
+                companionReceiverRegistered = false;
+            }
             cancelCurrentAnalysis();
             handler.removeCallbacksAndMessages(null);
             worker.shutdownNow();
@@ -723,6 +738,12 @@ public final class ChessAssistantPatch {
         }
 
         private void scanAndAnalyze() {
+            if (externalOverlay && SystemClock.elapsedRealtime() - externalHeartbeatAt > 8_000L) {
+                externalOverlay = false;
+                drawing.setVisibility(View.VISIBLE);
+                panel.setVisibility(View.VISIBLE);
+                if (autoButton != null && boardView != null) positionAutoButton(boardView);
+            }
             Activity activity = activityRef.get();
             if (closed || activity == null || activity.isFinishing()) return;
 
@@ -782,6 +803,7 @@ public final class ChessAssistantPatch {
             boolean retryDue = fen.equals(failedFen) && now >= retryAfterElapsedRealtime;
             if (!requestInFlight && (positionChanged || retryDue)) requestAnalysis(fen);
             drawing.setEngine(candidates, evaluation, mate, isBoardFlipped(found));
+            publishCompanionState(found);
             if (autoEnabled) maybeAutoMove(fen);
         }
 
@@ -985,6 +1007,7 @@ public final class ChessAssistantPatch {
                     + "\n" + mode;
             setStatus(analysisSummary);
             drawing.setEngine(candidates, evaluation, mate, isBoardFlipped(boardView));
+            publishCompanionState(boardView);
 
             // Purple is line three from this same search; no second search.
             // AUTO must use the completed candidate set, not a provisional preview.
@@ -1026,6 +1049,7 @@ public final class ChessAssistantPatch {
                         specialMessage = finding == null ? "" : finding.title
                                 + "\\n" + finding.detail;
                         drawing.setSpecialMove(specialMove);
+                        publishCompanionState(boardView);
                         if (finding != null) {
                             setStatus(analysisSummary + "\\n\\n✦ ASSISTÊNCIA ESPECIAL\\n"
                                     + specialMessage + "\\nLance: " + formatMove(specialMove));
@@ -1059,6 +1083,10 @@ public final class ChessAssistantPatch {
         /** Place the control in free space around the board; never cover a square. */
         private void positionAutoButton(View board) {
             if (autoButton == null || board == null || getWidth() <= 0 || getHeight() <= 0) return;
+            if (externalOverlay) {
+                autoButton.setVisibility(View.GONE);
+                return;
+            }
 
             autoButton.measure(
                     View.MeasureSpec.makeMeasureSpec(getWidth(), View.MeasureSpec.AT_MOST),
