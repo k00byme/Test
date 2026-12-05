@@ -16,6 +16,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -41,6 +42,7 @@ class OverlayService : Service() {
         const val ACTION_UPDATE = "app.k00byme.chessstreamer.CHESS_UPDATE"
         const val ACTION_EXTERNAL_MODE = "app.k00byme.chessassistant.EXTERNAL_MODE"
         const val ACTION_AUTO = "app.k00byme.chessassistant.AUTO"
+        const val ACTION_RECORDING_STATE = "app.k00byme.chessstreamer.RECORDING_STATE"
         private const val CHANNEL_ID = "chess_overlay"
         private const val NOTIFICATION_ID = 7101
     }
@@ -50,9 +52,13 @@ class OverlayService : Service() {
     private lateinit var panelWindow: LinearLayout
     private lateinit var panelParams: WindowManager.LayoutParams
     private lateinit var panelStatus: TextView
+    private lateinit var evaluationBadge: TextView
     private lateinit var minimizedChip: Button
     private lateinit var autoButton: Button
+    private lateinit var recordButton: Button
+    private lateinit var boardParams: WindowManager.LayoutParams
     private var autoEnabled = false
+    private var recordingActive = false
     private var receiverRegistered = false
     private var boardAdded = false
     private var panelAdded = false
@@ -66,7 +72,16 @@ class OverlayService : Service() {
 
     private val dataReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != ACTION_UPDATE) return
+            when (intent?.action) {
+                ACTION_RECORDING_STATE -> {
+                    recordingActive = intent.getBooleanExtra("recording", false)
+                    updateRecordButton()
+                    setKeepScreenOn(recordingActive)
+                    return
+                }
+                ACTION_UPDATE -> Unit
+                else -> return
+            }
             val state = runCatching {
                 val array = JSONArray(intent.getStringExtra("candidates") ?: "[]")
                 val moves = ArrayList<MoveCandidate>()
@@ -74,7 +89,8 @@ class OverlayService : Service() {
                     val obj = array.optJSONObject(i) ?: continue
                     val uci = obj.optString("move", "")
                     if (Regex("^[a-h][1-8][a-h][1-8][qrbn]?$").matches(uci)) {
-                        moves += MoveCandidate(uci, obj.optString("label", ""), obj.optString("predicted_reply", ""))
+                        moves += MoveCandidate(uci, obj.optString("label", ""), "")
+                        break
                     }
                 }
                 BoardOverlayState(
@@ -92,8 +108,15 @@ class OverlayService : Service() {
                     feedbackTo = intent.getStringExtra("feedback_to") ?: ""
                 )
             }.getOrNull() ?: return
-            val eval = if (state.mate != 0) "M${state.mate}" else String.format(java.util.Locale.US, "%+.2f", state.evaluation)
-            panelStatus.text = "Stockfish 19  •  $eval\n${state.candidates.firstOrNull()?.move ?: "Aguardando análise"}"
+            val evalText = when {
+                state.mate > 0 -> "Mate em ${state.mate}"
+                state.mate < 0 -> "Mate contra em ${kotlin.math.abs(state.mate)}"
+                else -> String.format(java.util.Locale.US, "%+.2f", state.evaluation)
+            }
+            val bestMove = state.candidates.firstOrNull()?.move
+            val moveText = if (bestMove != null) "${bestMove.substring(0, 2)} → ${bestMove.substring(2, 4)}" else "Aguardando melhor lance"
+            panelStatus.text = "MELHOR LANCE\n$moveText"
+            evaluationBadge.text = evalText
             autoEnabled = intent.getBooleanExtra("auto_enabled", autoEnabled)
             autoButton.visibility = if (intent.getBooleanExtra("is_bot", false)) View.VISIBLE else View.GONE
             autoButton.text = if (autoEnabled) "AUTO • LIGADA" else "AUTO • DESLIGADA"
@@ -111,7 +134,10 @@ class OverlayService : Service() {
             startForeground(NOTIFICATION_ID, buildNotification())
         }
         createWindows()
-        val filter = IntentFilter(ACTION_UPDATE)
+        val filter = IntentFilter().apply {
+            addAction(ACTION_UPDATE)
+            addAction(ACTION_RECORDING_STATE)
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(dataReceiver, filter, Context.RECEIVER_EXPORTED)
         } else {
@@ -130,7 +156,7 @@ class OverlayService : Service() {
 
     private fun createWindows() {
         boardView = BoardOverlayView(this)
-        val boardParams = WindowManager.LayoutParams(
+        boardParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -150,27 +176,36 @@ class OverlayService : Service() {
 
         panelStatus = TextView(this).apply {
             text = "Conectando ao Chess.com…"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            textSize = 12.5f
+            setTextColor(0xFFF1F5F9.toInt())
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setPadding(dp(14), dp(9), dp(14), dp(8))
+        }
+        evaluationBadge = TextView(this).apply {
+            text = "—"
+            textSize = 20f
+            setTextColor(0xFFB7E08A.toInt())
+            typeface = android.graphics.Typeface.create("sans-serif-bold", android.graphics.Typeface.NORMAL)
+            setPadding(dp(14), dp(4), dp(14), dp(2))
         }
         val header = TextView(this).apply {
             text = "♟  CHESS STREAMER     ⋮⋮"
             textSize = 13f
-            setTextColor(Color.rgb(125, 211, 252))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setBackgroundColor(Color.rgb(24, 33, 47))
+            setTextColor(0xFFB6D9FF.toInt())
+            typeface = android.graphics.Typeface.create("sans-serif-bold", android.graphics.Typeface.NORMAL)
+            setPadding(dp(14), dp(12), dp(14), dp(11))
+            background = roundedBackground(0xF0223042.toInt(), 0x665E7B99, 17)
         }
         val minimize = Button(this).apply {
             text = "Minimizar"
             isAllCaps = false
             setOnClickListener { setPanelExpanded(false) }
-        }
+        }.also { styleButton(it, 0xD92A3544.toInt()) }
         val close = Button(this).apply {
             text = "Fechar"
             isAllCaps = false
             setOnClickListener { stopSelf() }
-        }
+        }.also { styleButton(it, 0xD9433038.toInt()) }
         autoButton = Button(this).apply {
             text = "AUTO • DESLIGADA"
             isAllCaps = false
@@ -180,34 +215,62 @@ class OverlayService : Service() {
                 text = if (autoEnabled) "AUTO • LIGADA" else "AUTO • DESLIGADA"
                 sendBroadcast(Intent(ACTION_AUTO).setPackage("com.chess").putExtra("enabled", autoEnabled))
             }
-        }
-        val actions = LinearLayout(this).apply {
+        }.also { styleButton(it, 0xD92F4938.toInt()) }
+        recordButton = Button(this).apply {
+            text = "Iniciar gravação"
+            isAllCaps = false
+            setOnClickListener { toggleRecording() }
+        }.also { styleButton(it, 0xD92C6247.toInt()) }
+
+        val primaryActions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(minimize, LinearLayout.LayoutParams(0, dp(44), 1f))
-            addView(autoButton, LinearLayout.LayoutParams(0, dp(44), 1f))
-            addView(close, LinearLayout.LayoutParams(0, dp(44), 1f))
+            setPadding(dp(8), dp(2), dp(8), dp(3))
+            addView(recordButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                marginEnd = dp(5)
+            })
+            addView(autoButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                marginStart = dp(5)
+            })
+        }
+        val secondaryActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), dp(2), dp(8), dp(9))
+            addView(minimize, LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                marginEnd = dp(5)
+            })
+            addView(close, LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                marginStart = dp(5)
+            })
         }
         val expanded = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(15, 20, 29))
+            setBackgroundColor(Color.TRANSPARENT)
             addView(header, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            addView(evaluationBadge, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             addView(panelStatus, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            addView(actions, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            elevation = dp(12).toFloat()
+            addView(primaryActions, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            addView(secondaryActions, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            elevation = dp(14).toFloat()
         }
         minimizedChip = Button(this).apply {
             text = "♟"
             isAllCaps = false
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            background = roundedBackground(0xE9223042.toInt(), 0x887EB6D9.toInt(), 28)
             setOnClickListener { setPanelExpanded(true) }
             visibility = View.GONE
         }
         panelWindow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            background = roundedBackground(0xE91A2331.toInt(), 0x887C92AD.toInt(), 18)
+            clipToOutline = true
+            elevation = dp(14).toFloat()
             addView(expanded)
             addView(minimizedChip, LinearLayout.LayoutParams(dp(54), dp(48)))
         }
         panelParams = WindowManager.LayoutParams(
-            dp(260), WindowManager.LayoutParams.WRAP_CONTENT,
+            dp(278), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -250,6 +313,58 @@ class OverlayService : Service() {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
         }
         return false
+    }
+
+    private fun toggleRecording() {
+        if (recordingActive) {
+            startService(Intent(this, ScreenRecordService::class.java).setAction(ScreenRecordService.ACTION_STOP))
+        } else {
+            val intent = Intent(this, CaptureConsentActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            startActivity(intent)
+        }
+    }
+
+    private fun updateRecordButton() {
+        if (!::recordButton.isInitialized) return
+        recordButton.text = if (recordingActive) "Parar gravação" else "Iniciar gravação"
+        recordButton.background = roundedBackground(
+            if (recordingActive) 0xE9A33B45.toInt() else 0xD92C6247.toInt(),
+            if (recordingActive) 0x99FFB1B8.toInt() else 0x998AD9A8.toInt(),
+            12
+        )
+    }
+
+    private fun setKeepScreenOn(enabled: Boolean) {
+        if (!::boardParams.isInitialized || !boardAdded) return
+        val oldFlags = boardParams.flags
+        boardParams.flags = if (enabled) {
+            oldFlags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        } else {
+            oldFlags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+        }
+        if (oldFlags != boardParams.flags) {
+            runCatching { windowManager.updateViewLayout(boardView, boardParams) }
+        }
+    }
+
+    private fun roundedBackground(color: Int, stroke: Int, radiusDp: Int) =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(color)
+            cornerRadius = dp(radiusDp).toFloat()
+            setStroke(dp(1), stroke)
+        }
+
+    private fun styleButton(button: Button, color: Int) {
+        button.setTextColor(0xFFF8FAFC.toInt())
+        button.textSize = 11.5f
+        button.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        button.isAllCaps = false
+        button.minimumHeight = dp(38)
+        button.setPadding(dp(5), 0, dp(5), 0)
+        button.background = roundedBackground(color, 0x556B7C91, 12)
+        button.stateListAnimator = null
     }
 
     private fun setPanelExpanded(expanded: Boolean) {
