@@ -113,6 +113,12 @@ class MainActivity : Activity() {
     }
 
     private fun requestRecording() {
+        if (!Settings.canDrawOverlays(this)) {
+            requestOverlayPermission()
+            status.text = "Conceda a permissão de sobreposição antes de gravar."
+            return
+        }
+        startOverlay()
         val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         @Suppress("DEPRECATION")
         startActivityForResult(manager.createScreenCaptureIntent(), projectionRequest)
@@ -143,6 +149,11 @@ class MainActivity : Activity() {
     private fun stopRecording() {
         startService(Intent(this, ScreenRecordService::class.java).setAction(ScreenRecordService.ACTION_STOP))
         status.text = "Solicitando encerramento da gravação…"
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::status.isInitialized) refreshStatus()
     }
 
     private fun refreshStatus() {
