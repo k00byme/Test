@@ -100,17 +100,17 @@ public final class ChessAssistantPatch {
             };
 
     private static final int FAST_ENGINE_DEPTH = 12;
-    // Two normal lines remain visible; the separate deep-search candidate is purple.
-    private static final int FAST_ENGINE_VARIANTS = 3;
+    // Only the principal Stockfish line is requested and rendered.
+    private static final int FAST_ENGINE_VARIANTS = 1;
     private static final int ENGINE_DEPTH = 12;
     // Local Stockfish receives a high depth ceiling and stops by its time budget.
     private static final int LOCAL_ENGINE_DEPTH = 30;
     private static final int LOCAL_SPECIAL_ENGINE_DEPTH = 30;
     private static final int LOCAL_SPECIAL_ENGINE_VARIANTS = 1;
-    private static final int ENGINE_REQUEST_VARIANTS = 3;
-    private static final int ENGINE_VARIANTS = 3;
-    private static final int FAST_ENGINE_MAX_THINKING_TIME_MS = 100;
-    private static final int ENGINE_MAX_THINKING_TIME_MS = 100;
+    private static final int ENGINE_REQUEST_VARIANTS = 1;
+    private static final int ENGINE_VARIANTS = 1;
+    private static final int FAST_ENGINE_MAX_THINKING_TIME_MS = 250;
+    private static final int ENGINE_MAX_THINKING_TIME_MS = 250;
     private static final long BOARD_POLL_INTERVAL_MS = 120L;
     private static final long ENGINE_TIMEOUT_MS = 15000L;
     private static final long AUTO_MIN_DELAY_MS = 2000L;
@@ -980,8 +980,7 @@ public final class ChessAssistantPatch {
         private void applyEngineResult(String fen, EngineResult result, boolean completed) {
             if (result == null || result.error != null || !fen.equals(activeFen)) return;
 
-            // Always merge the same-FEN snapshots and cap the visible set to three.
-            // This also prevents a 5-line WebSocket packet from creating extra arrows.
+            // Merge progressive updates, then keep exactly the top-ranked line.
             EngineResult previous = new EngineResult(
                     bestMove, evaluation, mate, null, candidates);
             EngineResult combined = combineCandidateResults(result, previous, ENGINE_VARIANTS);
@@ -989,11 +988,13 @@ public final class ChessAssistantPatch {
                 result = combined;
             }
 
-            bestMove = result.bestMove;
+            bestMove = result.candidates != null && result.candidates.length > 0
+                    ? result.candidates[0].move : result.bestMove;
             evaluation = result.evaluation;
             mate = result.mate;
-            candidates = result.candidates == null ? new CandidateMove[0] : result.candidates;
-            specialMove = candidates.length >= 3 ? candidates[2].move : "";
+            candidates = result.candidates == null || result.candidates.length == 0
+                    ? new CandidateMove[0] : new CandidateMove[]{result.candidates[0]};
+            specialMove = "";
             drawing.setSpecialMove(specialMove);
             updateCoachFromCurrentAnalysis(fen, result, completed);
             lastEngineResult = copyEngineResult(result);
@@ -1002,8 +1003,7 @@ public final class ChessAssistantPatch {
             String evalText = result.mate != 0
                     ? "Mate em " + result.mate
                     : String.format(java.util.Locale.US, "%+.2f", result.evaluation);
-            String mode = candidates.length >= 3 ? "3 linhas"
-                    : candidates.length + " linha(s) disponível(is)";
+            String mode = candidates.length > 0 ? "1 melhor lance" : "Aguardando melhor lance";
             int actualDepth = candidates.length > 0 ? candidates[0].depth : LOCAL_ENGINE_DEPTH;
             analysisSummary = "STOCKFISH 19  •  profundidade " + actualDepth
                     + "\nAvaliação: " + evalText
@@ -1012,8 +1012,7 @@ public final class ChessAssistantPatch {
             drawing.setEngine(candidates, evaluation, mate, isBoardFlipped(boardView));
             publishCompanionState(boardView);
 
-            // Purple is line three from this same search; no second search.
-            // AUTO must use the completed candidate set, not a provisional preview.
+            // AUTO uses the confirmed single best line, never an alternate candidate.
             if (completed && autoEnabled) maybeAutoMove(fen);
         }
 
@@ -3134,18 +3133,10 @@ public final class ChessAssistantPatch {
                     left - barGap, top + size * (1.0f - normalized),
                     dp(getContext(), 2), dp(getContext(), 2), paint);
 
-            for (int i = Math.min(candidates.length, 2) - 1; i >= 0; i--) {
-                drawCandidate(canvas, candidates[i], i, left, top, square, false);
-            }
-            if (candidates.length >= 3) {
-                drawCandidate(canvas, candidates[2], 2, left, top, square, true);
-            } else if (isUciMove(specialMove)) {
-                CandidateMove exceptional = new CandidateMove(
-                        specialMove, evaluation, mate, SPECIAL_ENGINE_DEPTH, false, "ESPECIAL");
-                drawCandidate(canvas, exceptional, 2, left, top, square, true);
+            if (candidates.length > 0) {
+                drawCandidate(canvas, candidates[0], 0, left, top, square, false);
             }
             drawPredictedCoachMarker(canvas, left, top, square);
-            drawPredictedReplyCoachMarker(canvas, left, top, square);
             drawNativeFeedbackMarker(canvas, left, top, square);
         }
 
