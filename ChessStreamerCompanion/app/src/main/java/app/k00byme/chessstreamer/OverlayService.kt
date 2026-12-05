@@ -40,6 +40,7 @@ class OverlayService : Service() {
         const val ACTION_STOP = "app.k00byme.chessstreamer.STOP_OVERLAY"
         const val ACTION_UPDATE = "app.k00byme.chessstreamer.CHESS_UPDATE"
         const val ACTION_EXTERNAL_MODE = "app.k00byme.chessassistant.EXTERNAL_MODE"
+        const val ACTION_AUTO = "app.k00byme.chessassistant.AUTO"
         private const val CHANNEL_ID = "chess_overlay"
         private const val NOTIFICATION_ID = 7101
     }
@@ -50,6 +51,8 @@ class OverlayService : Service() {
     private lateinit var panelParams: WindowManager.LayoutParams
     private lateinit var panelStatus: TextView
     private lateinit var minimizedChip: Button
+    private lateinit var autoButton: Button
+    private var autoEnabled = false
     private var receiverRegistered = false
     private var boardAdded = false
     private var panelAdded = false
