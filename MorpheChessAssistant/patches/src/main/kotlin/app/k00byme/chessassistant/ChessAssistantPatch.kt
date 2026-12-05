@@ -19,7 +19,7 @@ private const val EXTENSION_CLASS = "Lapp/k00byme/chessassistant/extension/Chess
 @Suppress("unused")
 val chessAssistantPatch = patch(
     name = "Stockfish board assistant",
-    description = "Stockfish 19: blue/red main arrow, orange alternative, purple deep-search arrow, and original Coach Icons for both players, including online games.",
+    description = "Stockfish 19: one blue best-move arrow, numeric/mate evaluation, and original Coach Icons across analysis, bot, and online games.",
     default = true
 ) {
     compatibleWith(Constants.CHESS_COM_COMPATIBILITY)
