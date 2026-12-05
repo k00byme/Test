@@ -900,6 +900,9 @@ public final class ChessAssistantPatch {
             drawing.setSpecialMove("");
             if (nativeFeedbackFen.isEmpty() || !nativeFeedbackFen.equals(activeFen)) {
                 nativeFeedbackFen = "";
+                nativeFeedbackClass = "";
+                nativeFeedbackFrom = "";
+                nativeFeedbackTo = "";
                 drawing.setNativeFeedback("", "", "");
             }
             drawing.setEngine(candidates, evaluation, mate, boardView != null && isBoardFlipped(boardView));
