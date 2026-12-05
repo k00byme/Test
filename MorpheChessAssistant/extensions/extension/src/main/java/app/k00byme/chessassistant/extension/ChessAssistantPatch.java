@@ -1879,161 +1879,45 @@ public final class ChessAssistantPatch {
             return cached;
         }
 
-        // Local Stockfish is authoritative when available. Remote providers are
-        // retained as a fallback for devices/ABIs where the native engine cannot load.
-        if (LocalStockfishEngine.isReady()) {
-            EngineResult local = fetchLocalStockfish(
-                    fen, LOCAL_ENGINE_DEPTH, ENGINE_VARIANTS, ANALYSIS_COLLECTION_TIMEOUT_MS, listener);
-            if (local != null && local.error == null && local.candidates.length > 0) {
-                return local;
-            }
-            if (Thread.currentThread().isInterrupted()) {
-                return EngineResult.error("análise cancelada");
+        // This build uses the bundled local Stockfish 19 only. Wait for its first
+        // asset extraction/UCI initialization instead of silently substituting a
+        // cloud engine during the first position.
+        final long initializationDeadline = SystemClock.elapsedRealtime() + 65000L;
+        while (!LocalStockfishEngine.isReady()
+                && LocalStockfishEngine.isInitializing()
+                && !Thread.currentThread().isInterrupted()
+                && SystemClock.elapsedRealtime() < initializationDeadline) {
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return EngineResult.error("carregamento do Stockfish 19 cancelado");
             }
         }
 
-        Future<EngineResult> socketFuture = null;
-        Future<EngineResult> cloudFuture = null;
-        Future<EngineResult> restFuture = null;
-        Future<EngineResult> fallbackFuture = null;
-        EngineResult socket = null;
-        EngineResult cloud = null;
-        EngineResult rest = null;
-        EngineResult fallback = null;
-        AtomicReference<EngineResult> socketLatest = new AtomicReference<>(null);
-        String lastPublishedSignature = "";
-        final long started = SystemClock.elapsedRealtime();
-        final long deadline = started + ANALYSIS_COLLECTION_TIMEOUT_MS;
-        boolean backupsStarted = false;
-
-        try {
-            // Primary path: one progressive WebSocket request plus one cache-only
-            // Lichess lookup. REST and Stockfish Online are only started if the
-            // WebSocket does not produce all three visible lines.
-            socketFuture = PROVIDER_EXECUTOR.submit(() ->
-                    fetchChessApi(fen, FAST_ENGINE_DEPTH, FAST_ENGINE_VARIANTS,
-                            FAST_ENGINE_MAX_THINKING_TIME_MS, FAST_ENGINE_TIMEOUT_MS, false,
-                            partial -> {
-                                socketLatest.set(partial);
-                                notifyCandidateUpdate(listener, partial);
-                            }));
-            cloudFuture = PROVIDER_EXECUTOR.submit(() -> fetchLichessCloudEval(fen));
-
-            while (!Thread.currentThread().isInterrupted()
-                    && SystemClock.elapsedRealtime() < deadline) {
-                long elapsed = SystemClock.elapsedRealtime() - started;
-
-                if (socket == null && socketFuture.isDone()) {
-                    socket = completedProvider(socketFuture, "WebSocket");
-                }
-                if (cloud == null && cloudFuture.isDone()) {
-                    cloud = completedProvider(cloudFuture, "Lichess Cloud Eval");
-                }
-
-                EngineResult liveSocket = socket != null ? socket : socketLatest.get();
-
-                // Hedge only when the live stream is finished or has not supplied a
-                // complete three-line set after a short grace period. This prevents
-                // two simultaneous requests to Chess API during normal operation.
-                if (!backupsStarted && (socketFuture.isDone()
-                        || (elapsed >= 1600L
-                        && (liveSocket == null || liveSocket.candidates.length < ENGINE_VARIANTS)))) {
-                    EngineResult current = mergeAvailableCandidates(fen, null, liveSocket, cloud, null);
-                    if (current == null || current.candidates.length < ENGINE_VARIANTS) {
-                        restFuture = PROVIDER_EXECUTOR.submit(() ->
-                                fetchChessApiHttp(fen, ENGINE_DEPTH, ENGINE_REQUEST_VARIANTS,
-                                        ENGINE_MAX_THINKING_TIME_MS));
-                        fallbackFuture = PROVIDER_EXECUTOR.submit(() -> fetchStockfish(fen));
-                    }
-                    backupsStarted = true;
-                }
-
-                if (rest == null && restFuture != null && restFuture.isDone()) {
-                    rest = completedProvider(restFuture, "REST");
-                }
-                if (fallback == null && fallbackFuture != null && fallbackFuture.isDone()) {
-                    fallback = completedProvider(fallbackFuture, "Stockfish Online");
-                }
-
-                EngineResult merged = mergeAvailableCandidates(fen, rest, liveSocket, cloud, fallback);
-                if (merged != null && merged.error == null && merged.candidates.length > 0) {
-                    String signature = candidateSignature(merged);
-                    if (!signature.equals(lastPublishedSignature)) {
-                        lastPublishedSignature = signature;
-                        notifyCandidateUpdate(listener, merged);
-                    }
-
-                    // A finished WebSocket response has a confirmed bestmove. If it
-                    // contains three lines, there is no reason to wait for backups.
-                    if (socket != null && merged.candidates.length >= ENGINE_VARIANTS) {
-                        cacheAnalysis(fen, merged);
-                        return merged;
-                    }
-
-                    // A complete cached MultiPV result can stand alone when the live
-                    // stream has not emitted anything yet.
-                    if (liveSocket == null && cloud != null && cloud.error == null
-                            && cloud.candidates.length >= ENGINE_VARIANTS
-                            && elapsed >= 1600L) {
-                        cacheAnalysis(fen, merged);
-                        return merged;
-                    }
-
-                    // When the live stream has finished, return its best available
-                    // alternatives after the backups have had a chance to contribute.
-                    if (socket != null && backupsStarted
-                            && (restFuture == null || rest != null)
-                            && (fallbackFuture == null || fallback != null)) {
-                        cacheAnalysis(fen, merged);
-                        return merged;
-                    }
-                }
-
-                boolean allDone = socketFuture.isDone() && cloudFuture.isDone()
-                        && (restFuture == null || restFuture.isDone())
-                        && (fallbackFuture == null || fallbackFuture.isDone());
-                if (allDone) break;
-                Thread.sleep(50L);
-            }
-
-            if (Thread.currentThread().isInterrupted()) {
-                throw new InterruptedException("posição mudou");
-            }
-            if (socket == null && socketFuture.isDone()) socket = completedProvider(socketFuture, "WebSocket");
-            if (cloud == null && cloudFuture.isDone()) cloud = completedProvider(cloudFuture, "Lichess Cloud Eval");
-            if (rest == null && restFuture != null && restFuture.isDone()) rest = completedProvider(restFuture, "REST");
-            if (fallback == null && fallbackFuture != null && fallbackFuture.isDone()) {
-                fallback = completedProvider(fallbackFuture, "Stockfish Online");
-            }
-
-            EngineResult liveSocket = socket != null ? socket : socketLatest.get();
-            EngineResult merged = mergeAvailableCandidates(fen, rest, liveSocket, cloud, fallback);
-            if (merged != null && merged.error == null && merged.candidates.length > 0) {
-                notifyCandidateUpdate(listener, merged);
-                cacheAnalysis(fen, merged);
-                return merged;
-            }
-
-            String socketError = providerError(socket, socketFuture, "WebSocket");
-            String cloudError = providerError(cloud, cloudFuture, "Lichess Cloud Eval");
-            String restError = restFuture == null ? "não necessário" : providerError(rest, restFuture, "REST");
-            String fallbackError = fallbackFuture == null
-                    ? "não necessário" : providerError(fallback, fallbackFuture, "Stockfish Online");
-            return EngineResult.error("WebSocket: " + socketError + " | Lichess: " + cloudError
-                    + " | REST: " + restError + " | Stockfish Online: " + fallbackError);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
+        if (Thread.currentThread().isInterrupted()) {
             return EngineResult.error("análise cancelada porque a posição mudou");
-        } catch (Exception ex) {
-            String message = ex.getMessage();
-            if (message == null || message.trim().isEmpty()) message = "falha ao iniciar os provedores";
-            return EngineResult.error(message);
-        } finally {
-            cancelProvider(socketFuture);
-            cancelProvider(cloudFuture);
-            cancelProvider(restFuture);
-            cancelProvider(fallbackFuture);
         }
+        if (!LocalStockfishEngine.isReady()) {
+            String reason = LocalStockfishEngine.getLastError();
+            return EngineResult.error("Stockfish 19 local indisponível"
+                    + (reason == null || reason.trim().isEmpty() ? "" : ": " + reason));
+        }
+
+        EngineResult local = fetchLocalStockfish(
+                fen, LOCAL_ENGINE_DEPTH, 1, ANALYSIS_COLLECTION_TIMEOUT_MS, listener);
+        if (local == null || local.error != null || local.candidates.length == 0) {
+            return local == null
+                    ? EngineResult.error("Stockfish 19 não retornou uma jogada válida")
+                    : local;
+        }
+
+        // Guarantee one principal candidate all the way to both overlay renderers.
+        CandidateMove best = local.candidates[0];
+        EngineResult single = new EngineResult(
+                best.move, local.evaluation, local.mate, null, new CandidateMove[]{best});
+        cacheAnalysis(fen, single);
+        return single;
     }
 
     private static void notifyCandidateUpdate(CandidateUpdateListener listener, EngineResult result) {
