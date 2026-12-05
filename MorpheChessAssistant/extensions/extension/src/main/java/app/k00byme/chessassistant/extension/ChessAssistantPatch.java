@@ -2,6 +2,9 @@ package app.k00byme.chessassistant.extension;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -68,6 +71,10 @@ import java.util.regex.Pattern;
  */
 public final class ChessAssistantPatch {
     private static final String TAG = "morphe.chess.assistant.analysis";
+    private static final String COMPANION_PACKAGE = "app.k00byme.chessstreamer";
+    private static final String COMPANION_UPDATE_ACTION = "app.k00byme.chessstreamer.CHESS_UPDATE";
+    private static final String COMPANION_MODE_ACTION = "app.k00byme.chessassistant.EXTERNAL_MODE";
+    private static final String COMPANION_AUTO_ACTION = "app.k00byme.chessassistant.AUTO";
     private static final String BOARD_CLASS_V2 = "com.chess.chessboard.v2.ChessBoardView";
     private static final String BOARD_CLASS_V1 = "com.chess.chessboard.view.ChessBoardView";
     private static final String CHESS_API_HOST = "chess-api.com";
@@ -497,6 +504,30 @@ public final class ChessAssistantPatch {
         private String specialMessage = "";
         private String specialMove = "";
         private String nativeFeedbackFen = "";
+        private String nativeFeedbackClass = "";
+        private String nativeFeedbackFrom = "";
+        private String nativeFeedbackTo = "";
+        private boolean externalOverlay;
+        private boolean companionReceiverRegistered;
+        private long externalHeartbeatAt;
+        private long lastCompanionBroadcastAt;
+        private final BroadcastReceiver companionReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (intent == null) return;
+                if (COMPANION_MODE_ACTION.equals(intent.getAction())) {
+                    externalOverlay = intent.getBooleanExtra("enabled", false);
+                    if (externalOverlay) externalHeartbeatAt = SystemClock.elapsedRealtime();
+                    drawing.setVisibility(externalOverlay ? View.GONE : View.VISIBLE);
+                    panel.setVisibility(externalOverlay ? View.GONE : View.VISIBLE);
+                    if (externalOverlay && autoButton != null) autoButton.setVisibility(View.GONE);
+                    else if (autoButton != null && boardView != null) positionAutoButton(boardView);
+                } else if (COMPANION_AUTO_ACTION.equals(intent.getAction()) && botGame) {
+                    autoEnabled = intent.getBooleanExtra("enabled", false);
+                    updateAutoButton();
+                    if (autoEnabled) maybeAutoMove(activeFen);
+                }
+            }
+        };
         private EngineResult lastEngineResult;
         private String lastEngineFen = "";
         private PendingCoachMove pendingCoachMove;
@@ -612,8 +643,62 @@ public final class ChessAssistantPatch {
                 if (positionFen == null || (!positionFen.equals(activeFen)
                         && (!isFen(liveFen) || !positionFen.equals(liveFen)))) return;
                 nativeFeedbackFen = positionFen;
+                nativeFeedbackClass = coachClass;
+                nativeFeedbackFrom = originSquare == null ? "" : originSquare;
+                nativeFeedbackTo = destinationSquare;
                 drawing.setNativeFeedback(coachClass, originSquare, destinationSquare);
+                publishCompanionState(boardView);
             });
+        }
+
+        private void publishCompanionState(View board) {
+            if (board == null || !isFen(activeFen)) return;
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastCompanionBroadcastAt < 220L) return;
+            Activity activity = activityRef.get();
+            if (activity == null) return;
+
+            int[] location = new int[2];
+            board.getLocationOnScreen(location);
+            float boardSize = Math.min(board.getWidth(), board.getHeight());
+            if (boardSize <= 0f) return;
+            float boardX = location[0] + (board.getWidth() - boardSize) / 2.0f;
+            float boardY = location[1] + (board.getHeight() - boardSize) / 2.0f;
+
+            JSONArray moveArray = new JSONArray();
+            for (CandidateMove candidate : candidates) {
+                if (candidate == null || !isUciMove(candidate.move)) continue;
+                JSONObject item = new JSONObject();
+                try {
+                    item.put("move", candidate.move);
+                    item.put("label", candidate.label == null ? "" : candidate.label);
+                    item.put("evaluation", candidate.evaluation);
+                    item.put("mate", candidate.mate);
+                    item.put("depth", candidate.depth);
+                    item.put("white_to_move", candidate.whiteToMove);
+                    item.put("predicted_reply", candidate.predictedReply == null ? "" : candidate.predictedReply);
+                    moveArray.put(item);
+                } catch (Throwable ignored) {}
+            }
+
+            Intent update = new Intent(COMPANION_UPDATE_ACTION);
+            update.setPackage(COMPANION_PACKAGE);
+            update.putExtra("fen", activeFen);
+            update.putExtra("board_x", boardX);
+            update.putExtra("board_y", boardY);
+            update.putExtra("board_size", boardSize);
+            update.putExtra("flipped", isBoardFlipped(board));
+            update.putExtra("evaluation", evaluation);
+            update.putExtra("mate", mate);
+            update.putExtra("candidates", moveArray.toString());
+            update.putExtra("special_move", specialMove == null ? "" : specialMove);
+            update.putExtra("feedback", nativeFeedbackClass == null ? "" : nativeFeedbackClass);
+            update.putExtra("feedback_from", nativeFeedbackFrom == null ? "" : nativeFeedbackFrom);
+            update.putExtra("feedback_to", nativeFeedbackTo == null ? "" : nativeFeedbackTo);
+            update.putExtra("is_bot", botGame);
+            update.putExtra("auto_enabled", autoEnabled);
+            activity.sendBroadcast(update);
+            lastCompanionBroadcastAt = now;
         }
 
         private void cancelCurrentAnalysis() {
