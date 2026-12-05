@@ -508,9 +508,9 @@ class OverlayService : Service() {
             val uy = dy / length
             val nx = -uy
             val ny = ux
-            val width = s.size / 8f * 0.22f
-            val headWidth = s.size / 8f * 0.62f
-            val headLength = min(s.size / 8f * 0.68f, length * 0.36f)
+            val width = s.size / 8f * 0.28f
+            val headWidth = s.size / 8f * 0.70f
+            val headLength = min(s.size / 8f * 0.72f, length * 0.38f)
             val baseX = x2 - ux * headLength
             val baseY = y2 - uy * headLength
             val path = Path().apply {
@@ -524,7 +524,7 @@ class OverlayService : Service() {
                 close()
             }
             arrowPaint.color = color
-            arrowPaint.alpha = 190
+            arrowPaint.alpha = 215
             canvas.drawPath(path, arrowPaint)
             arrowPaint.alpha = 255
         }
