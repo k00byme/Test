@@ -41,7 +41,6 @@ class ScreenRecordService : Service() {
         private const val CHANNEL_ID = "chess_recording"
         private const val NOTIFICATION_ID = 7104
         private const val WAKE_LOCK_TAG = "ChessStreamer:ScreenRecording"
-        private const val MAX_WAKE_LOCK_MS = 12L * 60L * 60L * 1000L
     }
 
     private var projection: MediaProjection? = null
@@ -194,7 +193,7 @@ class ScreenRecordService : Service() {
             val power = getSystemService(POWER_SERVICE) as PowerManager
             wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:$WAKE_LOCK_TAG").apply {
                 setReferenceCounted(false)
-                acquire(MAX_WAKE_LOCK_MS)
+                acquire()
             }
         }
     }
