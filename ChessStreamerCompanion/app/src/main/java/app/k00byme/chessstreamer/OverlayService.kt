@@ -77,6 +77,10 @@ class OverlayService : Service() {
                     recordingActive = intent.getBooleanExtra("recording", false)
                     updateRecordButton()
                     setKeepScreenOn(recordingActive)
+                    val message = intent.getStringExtra("message").orEmpty()
+                    if (!recordingActive && message.isNotBlank()) {
+                        panelStatus.text = message
+                    }
                     return
                 }
                 ACTION_UPDATE -> Unit
@@ -223,14 +227,14 @@ class OverlayService : Service() {
         }.also { styleButton(it, 0xD92C6247.toInt()) }
 
         val primaryActions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(2), dp(8), dp(3))
-            addView(recordButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-                marginEnd = dp(5)
-            })
-            addView(autoButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-                marginStart = dp(5)
-            })
+            addView(recordButton, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(42)
+            ))
+            addView(autoButton, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(38)
+            ).apply { topMargin = dp(5) })
         }
         val secondaryActions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
