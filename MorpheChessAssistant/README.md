@@ -65,3 +65,17 @@ The GitHub Actions workflow **Build Morphe Chess Assistant** runs `gradle buildA
 ## Verification status
 
 GitHub Actions compilation, artifact integrity, and DEX content checks can validate the package structure. They cannot prove that every external provider returns multiple candidates for every FEN, nor replace an in-device check of feedback timing, overlay rendering, candidate colors, and board-side behavior.
+
+
+## Live-game screenshots and screen recording
+
+The separate **Allow screenshots and screen recording in live games** patch clears
+Android's `FLAG_SECURE` from `RealGameActivity` after its `onCreate`,
+`onResume`, and `onWindowFocusChanged` callbacks. This is scoped to the
+online-game Activity; it does not modify capture behavior on login, account,
+payment, or other unrelated screens.
+
+This restores ordinary Android screenshots and screen recording when the black
+capture is caused by the window's secure flag. It does not guarantee capture if
+Chess.com protects the board using a separate secure surface or another capture
+restriction. Verify on the target device after installing the patch.
