@@ -2,6 +2,9 @@ package app.k00byme.chessassistant.extension;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -68,6 +71,10 @@ import java.util.regex.Pattern;
  */
 public final class ChessAssistantPatch {
     private static final String TAG = "morphe.chess.assistant.analysis";
+    private static final String COMPANION_PACKAGE = "app.k00byme.chessstreamer";
+    private static final String COMPANION_UPDATE_ACTION = "app.k00byme.chessstreamer.CHESS_UPDATE";
+    private static final String COMPANION_MODE_ACTION = "app.k00byme.chessassistant.EXTERNAL_MODE";
+    private static final String COMPANION_AUTO_ACTION = "app.k00byme.chessassistant.AUTO";
     private static final String BOARD_CLASS_V2 = "com.chess.chessboard.v2.ChessBoardView";
     private static final String BOARD_CLASS_V1 = "com.chess.chessboard.view.ChessBoardView";
     private static final String CHESS_API_HOST = "chess-api.com";
@@ -93,17 +100,17 @@ public final class ChessAssistantPatch {
             };
 
     private static final int FAST_ENGINE_DEPTH = 12;
-    // Two normal lines remain visible; the separate deep-search candidate is purple.
-    private static final int FAST_ENGINE_VARIANTS = 3;
+    // Only the principal Stockfish line is requested and rendered.
+    private static final int FAST_ENGINE_VARIANTS = 1;
     private static final int ENGINE_DEPTH = 12;
     // Local Stockfish receives a high depth ceiling and stops by its time budget.
     private static final int LOCAL_ENGINE_DEPTH = 30;
     private static final int LOCAL_SPECIAL_ENGINE_DEPTH = 30;
     private static final int LOCAL_SPECIAL_ENGINE_VARIANTS = 1;
-    private static final int ENGINE_REQUEST_VARIANTS = 3;
-    private static final int ENGINE_VARIANTS = 3;
-    private static final int FAST_ENGINE_MAX_THINKING_TIME_MS = 100;
-    private static final int ENGINE_MAX_THINKING_TIME_MS = 100;
+    private static final int ENGINE_REQUEST_VARIANTS = 1;
+    private static final int ENGINE_VARIANTS = 1;
+    private static final int FAST_ENGINE_MAX_THINKING_TIME_MS = 250;
+    private static final int ENGINE_MAX_THINKING_TIME_MS = 250;
     private static final long BOARD_POLL_INTERVAL_MS = 120L;
     private static final long ENGINE_TIMEOUT_MS = 15000L;
     private static final long AUTO_MIN_DELAY_MS = 2000L;
@@ -497,6 +504,30 @@ public final class ChessAssistantPatch {
         private String specialMessage = "";
         private String specialMove = "";
         private String nativeFeedbackFen = "";
+        private String nativeFeedbackClass = "";
+        private String nativeFeedbackFrom = "";
+        private String nativeFeedbackTo = "";
+        private boolean externalOverlay;
+        private boolean companionReceiverRegistered;
+        private long externalHeartbeatAt;
+        private long lastCompanionBroadcastAt;
+        private final BroadcastReceiver companionReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (intent == null) return;
+                if (COMPANION_MODE_ACTION.equals(intent.getAction())) {
+                    externalOverlay = intent.getBooleanExtra("enabled", false);
+                    if (externalOverlay) externalHeartbeatAt = SystemClock.elapsedRealtime();
+                    drawing.setVisibility(externalOverlay ? View.GONE : View.VISIBLE);
+                    panel.setVisibility(externalOverlay ? View.GONE : View.VISIBLE);
+                    if (externalOverlay && autoButton != null) autoButton.setVisibility(View.GONE);
+                    else if (autoButton != null && boardView != null) positionAutoButton(boardView);
+                } else if (COMPANION_AUTO_ACTION.equals(intent.getAction()) && botGame) {
+                    autoEnabled = intent.getBooleanExtra("enabled", false);
+                    updateAutoButton();
+                    if (autoEnabled) maybeAutoMove(activeFen);
+                }
+            }
+        };
         private EngineResult lastEngineResult;
         private String lastEngineFen = "";
         private PendingCoachMove pendingCoachMove;
@@ -583,6 +614,16 @@ public final class ChessAssistantPatch {
             } else {
                 autoButton = null;
             }
+
+            IntentFilter companionFilter = new IntentFilter();
+            companionFilter.addAction(COMPANION_MODE_ACTION);
+            companionFilter.addAction(COMPANION_AUTO_ACTION);
+            if (Build.VERSION.SDK_INT >= 33) {
+                activity.registerReceiver(companionReceiver, companionFilter, Context.RECEIVER_EXPORTED);
+            } else {
+                activity.registerReceiver(companionReceiver, companionFilter);
+            }
+            companionReceiverRegistered = true;
         }
 
         @Override protected void onAttachedToWindow() {
@@ -595,6 +636,11 @@ public final class ChessAssistantPatch {
         @Override protected void onDetachedFromWindow() {
             closed = true;
             if (ACTIVE_OVERLAY.get() == this) ACTIVE_OVERLAY = new WeakReference<>(null);
+            Activity receiverActivity = activityRef.get();
+            if (companionReceiverRegistered && receiverActivity != null) {
+                try { receiverActivity.unregisterReceiver(companionReceiver); } catch (Throwable ignored) {}
+                companionReceiverRegistered = false;
+            }
             cancelCurrentAnalysis();
             handler.removeCallbacksAndMessages(null);
             worker.shutdownNow();
@@ -612,8 +658,62 @@ public final class ChessAssistantPatch {
                 if (positionFen == null || (!positionFen.equals(activeFen)
                         && (!isFen(liveFen) || !positionFen.equals(liveFen)))) return;
                 nativeFeedbackFen = positionFen;
+                nativeFeedbackClass = coachClass;
+                nativeFeedbackFrom = originSquare == null ? "" : originSquare;
+                nativeFeedbackTo = destinationSquare;
                 drawing.setNativeFeedback(coachClass, originSquare, destinationSquare);
+                publishCompanionState(boardView);
             });
+        }
+
+        private void publishCompanionState(View board) {
+            if (board == null || !isFen(activeFen)) return;
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastCompanionBroadcastAt < 220L) return;
+            Activity activity = activityRef.get();
+            if (activity == null) return;
+
+            int[] location = new int[2];
+            board.getLocationOnScreen(location);
+            float boardSize = Math.min(board.getWidth(), board.getHeight());
+            if (boardSize <= 0f) return;
+            float boardX = location[0] + (board.getWidth() - boardSize) / 2.0f;
+            float boardY = location[1] + (board.getHeight() - boardSize) / 2.0f;
+
+            JSONArray moveArray = new JSONArray();
+            for (CandidateMove candidate : candidates) {
+                if (candidate == null || !isUciMove(candidate.move)) continue;
+                JSONObject item = new JSONObject();
+                try {
+                    item.put("move", candidate.move);
+                    item.put("label", candidate.label == null ? "" : candidate.label);
+                    item.put("evaluation", candidate.evaluation);
+                    item.put("mate", candidate.mate);
+                    item.put("depth", candidate.depth);
+                    item.put("white_to_move", candidate.whiteToMove);
+                    item.put("predicted_reply", candidate.predictedReply == null ? "" : candidate.predictedReply);
+                    moveArray.put(item);
+                } catch (Throwable ignored) {}
+            }
+
+            Intent update = new Intent(COMPANION_UPDATE_ACTION);
+            update.setPackage(COMPANION_PACKAGE);
+            update.putExtra("fen", activeFen);
+            update.putExtra("board_x", boardX);
+            update.putExtra("board_y", boardY);
+            update.putExtra("board_size", boardSize);
+            update.putExtra("flipped", isBoardFlipped(board));
+            update.putExtra("evaluation", evaluation);
+            update.putExtra("mate", mate);
+            update.putExtra("candidates", moveArray.toString());
+            update.putExtra("special_move", specialMove == null ? "" : specialMove);
+            update.putExtra("feedback", nativeFeedbackClass == null ? "" : nativeFeedbackClass);
+            update.putExtra("feedback_from", nativeFeedbackFrom == null ? "" : nativeFeedbackFrom);
+            update.putExtra("feedback_to", nativeFeedbackTo == null ? "" : nativeFeedbackTo);
+            update.putExtra("is_bot", botGame);
+            update.putExtra("auto_enabled", autoEnabled);
+            activity.sendBroadcast(update);
+            lastCompanionBroadcastAt = now;
         }
 
         private void cancelCurrentAnalysis() {
@@ -638,6 +738,12 @@ public final class ChessAssistantPatch {
         }
 
         private void scanAndAnalyze() {
+            if (externalOverlay && SystemClock.elapsedRealtime() - externalHeartbeatAt > 8_000L) {
+                externalOverlay = false;
+                drawing.setVisibility(View.VISIBLE);
+                panel.setVisibility(View.VISIBLE);
+                if (autoButton != null && boardView != null) positionAutoButton(boardView);
+            }
             Activity activity = activityRef.get();
             if (closed || activity == null || activity.isFinishing()) return;
 
@@ -697,6 +803,7 @@ public final class ChessAssistantPatch {
             boolean retryDue = fen.equals(failedFen) && now >= retryAfterElapsedRealtime;
             if (!requestInFlight && (positionChanged || retryDue)) requestAnalysis(fen);
             drawing.setEngine(candidates, evaluation, mate, isBoardFlipped(found));
+            publishCompanionState(found);
             if (autoEnabled) maybeAutoMove(fen);
         }
 
@@ -793,6 +900,9 @@ public final class ChessAssistantPatch {
             drawing.setSpecialMove("");
             if (nativeFeedbackFen.isEmpty() || !nativeFeedbackFen.equals(activeFen)) {
                 nativeFeedbackFen = "";
+                nativeFeedbackClass = "";
+                nativeFeedbackFrom = "";
+                nativeFeedbackTo = "";
                 drawing.setNativeFeedback("", "", "");
             }
             drawing.setEngine(candidates, evaluation, mate, boardView != null && isBoardFlipped(boardView));
@@ -870,8 +980,7 @@ public final class ChessAssistantPatch {
         private void applyEngineResult(String fen, EngineResult result, boolean completed) {
             if (result == null || result.error != null || !fen.equals(activeFen)) return;
 
-            // Always merge the same-FEN snapshots and cap the visible set to three.
-            // This also prevents a 5-line WebSocket packet from creating extra arrows.
+            // Merge progressive updates, then keep exactly the top-ranked line.
             EngineResult previous = new EngineResult(
                     bestMove, evaluation, mate, null, candidates);
             EngineResult combined = combineCandidateResults(result, previous, ENGINE_VARIANTS);
@@ -879,11 +988,13 @@ public final class ChessAssistantPatch {
                 result = combined;
             }
 
-            bestMove = result.bestMove;
+            bestMove = result.candidates != null && result.candidates.length > 0
+                    ? result.candidates[0].move : result.bestMove;
             evaluation = result.evaluation;
             mate = result.mate;
-            candidates = result.candidates == null ? new CandidateMove[0] : result.candidates;
-            specialMove = candidates.length >= 3 ? candidates[2].move : "";
+            candidates = result.candidates == null || result.candidates.length == 0
+                    ? new CandidateMove[0] : new CandidateMove[]{result.candidates[0]};
+            specialMove = "";
             drawing.setSpecialMove(specialMove);
             updateCoachFromCurrentAnalysis(fen, result, completed);
             lastEngineResult = copyEngineResult(result);
@@ -892,17 +1003,16 @@ public final class ChessAssistantPatch {
             String evalText = result.mate != 0
                     ? "Mate em " + result.mate
                     : String.format(java.util.Locale.US, "%+.2f", result.evaluation);
-            String mode = candidates.length >= 3 ? "3 linhas"
-                    : candidates.length + " linha(s) disponível(is)";
+            String mode = candidates.length > 0 ? "1 melhor lance" : "Aguardando melhor lance";
             int actualDepth = candidates.length > 0 ? candidates[0].depth : LOCAL_ENGINE_DEPTH;
             analysisSummary = "STOCKFISH 19  •  profundidade " + actualDepth
                     + "\nAvaliação: " + evalText
                     + "\n" + mode;
             setStatus(analysisSummary);
             drawing.setEngine(candidates, evaluation, mate, isBoardFlipped(boardView));
+            publishCompanionState(boardView);
 
-            // Purple is line three from this same search; no second search.
-            // AUTO must use the completed candidate set, not a provisional preview.
+            // AUTO uses the confirmed single best line, never an alternate candidate.
             if (completed && autoEnabled) maybeAutoMove(fen);
         }
 
@@ -941,6 +1051,7 @@ public final class ChessAssistantPatch {
                         specialMessage = finding == null ? "" : finding.title
                                 + "\\n" + finding.detail;
                         drawing.setSpecialMove(specialMove);
+                        publishCompanionState(boardView);
                         if (finding != null) {
                             setStatus(analysisSummary + "\\n\\n✦ ASSISTÊNCIA ESPECIAL\\n"
                                     + specialMessage + "\\nLance: " + formatMove(specialMove));
@@ -974,6 +1085,10 @@ public final class ChessAssistantPatch {
         /** Place the control in free space around the board; never cover a square. */
         private void positionAutoButton(View board) {
             if (autoButton == null || board == null || getWidth() <= 0 || getHeight() <= 0) return;
+            if (externalOverlay) {
+                autoButton.setVisibility(View.GONE);
+                return;
+            }
 
             autoButton.measure(
                     View.MeasureSpec.makeMeasureSpec(getWidth(), View.MeasureSpec.AT_MOST),
@@ -1764,161 +1879,45 @@ public final class ChessAssistantPatch {
             return cached;
         }
 
-        // Local Stockfish is authoritative when available. Remote providers are
-        // retained as a fallback for devices/ABIs where the native engine cannot load.
-        if (LocalStockfishEngine.isReady()) {
-            EngineResult local = fetchLocalStockfish(
-                    fen, LOCAL_ENGINE_DEPTH, ENGINE_VARIANTS, ANALYSIS_COLLECTION_TIMEOUT_MS, listener);
-            if (local != null && local.error == null && local.candidates.length > 0) {
-                return local;
-            }
-            if (Thread.currentThread().isInterrupted()) {
-                return EngineResult.error("análise cancelada");
+        // This build uses the bundled local Stockfish 19 only. Wait for its first
+        // asset extraction/UCI initialization instead of silently substituting a
+        // cloud engine during the first position.
+        final long initializationDeadline = SystemClock.elapsedRealtime() + 65000L;
+        while (!LocalStockfishEngine.isReady()
+                && LocalStockfishEngine.isInitializing()
+                && !Thread.currentThread().isInterrupted()
+                && SystemClock.elapsedRealtime() < initializationDeadline) {
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return EngineResult.error("carregamento do Stockfish 19 cancelado");
             }
         }
 
-        Future<EngineResult> socketFuture = null;
-        Future<EngineResult> cloudFuture = null;
-        Future<EngineResult> restFuture = null;
-        Future<EngineResult> fallbackFuture = null;
-        EngineResult socket = null;
-        EngineResult cloud = null;
-        EngineResult rest = null;
-        EngineResult fallback = null;
-        AtomicReference<EngineResult> socketLatest = new AtomicReference<>(null);
-        String lastPublishedSignature = "";
-        final long started = SystemClock.elapsedRealtime();
-        final long deadline = started + ANALYSIS_COLLECTION_TIMEOUT_MS;
-        boolean backupsStarted = false;
-
-        try {
-            // Primary path: one progressive WebSocket request plus one cache-only
-            // Lichess lookup. REST and Stockfish Online are only started if the
-            // WebSocket does not produce all three visible lines.
-            socketFuture = PROVIDER_EXECUTOR.submit(() ->
-                    fetchChessApi(fen, FAST_ENGINE_DEPTH, FAST_ENGINE_VARIANTS,
-                            FAST_ENGINE_MAX_THINKING_TIME_MS, FAST_ENGINE_TIMEOUT_MS, false,
-                            partial -> {
-                                socketLatest.set(partial);
-                                notifyCandidateUpdate(listener, partial);
-                            }));
-            cloudFuture = PROVIDER_EXECUTOR.submit(() -> fetchLichessCloudEval(fen));
-
-            while (!Thread.currentThread().isInterrupted()
-                    && SystemClock.elapsedRealtime() < deadline) {
-                long elapsed = SystemClock.elapsedRealtime() - started;
-
-                if (socket == null && socketFuture.isDone()) {
-                    socket = completedProvider(socketFuture, "WebSocket");
-                }
-                if (cloud == null && cloudFuture.isDone()) {
-                    cloud = completedProvider(cloudFuture, "Lichess Cloud Eval");
-                }
-
-                EngineResult liveSocket = socket != null ? socket : socketLatest.get();
-
-                // Hedge only when the live stream is finished or has not supplied a
-                // complete three-line set after a short grace period. This prevents
-                // two simultaneous requests to Chess API during normal operation.
-                if (!backupsStarted && (socketFuture.isDone()
-                        || (elapsed >= 1600L
-                        && (liveSocket == null || liveSocket.candidates.length < ENGINE_VARIANTS)))) {
-                    EngineResult current = mergeAvailableCandidates(fen, null, liveSocket, cloud, null);
-                    if (current == null || current.candidates.length < ENGINE_VARIANTS) {
-                        restFuture = PROVIDER_EXECUTOR.submit(() ->
-                                fetchChessApiHttp(fen, ENGINE_DEPTH, ENGINE_REQUEST_VARIANTS,
-                                        ENGINE_MAX_THINKING_TIME_MS));
-                        fallbackFuture = PROVIDER_EXECUTOR.submit(() -> fetchStockfish(fen));
-                    }
-                    backupsStarted = true;
-                }
-
-                if (rest == null && restFuture != null && restFuture.isDone()) {
-                    rest = completedProvider(restFuture, "REST");
-                }
-                if (fallback == null && fallbackFuture != null && fallbackFuture.isDone()) {
-                    fallback = completedProvider(fallbackFuture, "Stockfish Online");
-                }
-
-                EngineResult merged = mergeAvailableCandidates(fen, rest, liveSocket, cloud, fallback);
-                if (merged != null && merged.error == null && merged.candidates.length > 0) {
-                    String signature = candidateSignature(merged);
-                    if (!signature.equals(lastPublishedSignature)) {
-                        lastPublishedSignature = signature;
-                        notifyCandidateUpdate(listener, merged);
-                    }
-
-                    // A finished WebSocket response has a confirmed bestmove. If it
-                    // contains three lines, there is no reason to wait for backups.
-                    if (socket != null && merged.candidates.length >= ENGINE_VARIANTS) {
-                        cacheAnalysis(fen, merged);
-                        return merged;
-                    }
-
-                    // A complete cached MultiPV result can stand alone when the live
-                    // stream has not emitted anything yet.
-                    if (liveSocket == null && cloud != null && cloud.error == null
-                            && cloud.candidates.length >= ENGINE_VARIANTS
-                            && elapsed >= 1600L) {
-                        cacheAnalysis(fen, merged);
-                        return merged;
-                    }
-
-                    // When the live stream has finished, return its best available
-                    // alternatives after the backups have had a chance to contribute.
-                    if (socket != null && backupsStarted
-                            && (restFuture == null || rest != null)
-                            && (fallbackFuture == null || fallback != null)) {
-                        cacheAnalysis(fen, merged);
-                        return merged;
-                    }
-                }
-
-                boolean allDone = socketFuture.isDone() && cloudFuture.isDone()
-                        && (restFuture == null || restFuture.isDone())
-                        && (fallbackFuture == null || fallbackFuture.isDone());
-                if (allDone) break;
-                Thread.sleep(50L);
-            }
-
-            if (Thread.currentThread().isInterrupted()) {
-                throw new InterruptedException("posição mudou");
-            }
-            if (socket == null && socketFuture.isDone()) socket = completedProvider(socketFuture, "WebSocket");
-            if (cloud == null && cloudFuture.isDone()) cloud = completedProvider(cloudFuture, "Lichess Cloud Eval");
-            if (rest == null && restFuture != null && restFuture.isDone()) rest = completedProvider(restFuture, "REST");
-            if (fallback == null && fallbackFuture != null && fallbackFuture.isDone()) {
-                fallback = completedProvider(fallbackFuture, "Stockfish Online");
-            }
-
-            EngineResult liveSocket = socket != null ? socket : socketLatest.get();
-            EngineResult merged = mergeAvailableCandidates(fen, rest, liveSocket, cloud, fallback);
-            if (merged != null && merged.error == null && merged.candidates.length > 0) {
-                notifyCandidateUpdate(listener, merged);
-                cacheAnalysis(fen, merged);
-                return merged;
-            }
-
-            String socketError = providerError(socket, socketFuture, "WebSocket");
-            String cloudError = providerError(cloud, cloudFuture, "Lichess Cloud Eval");
-            String restError = restFuture == null ? "não necessário" : providerError(rest, restFuture, "REST");
-            String fallbackError = fallbackFuture == null
-                    ? "não necessário" : providerError(fallback, fallbackFuture, "Stockfish Online");
-            return EngineResult.error("WebSocket: " + socketError + " | Lichess: " + cloudError
-                    + " | REST: " + restError + " | Stockfish Online: " + fallbackError);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
+        if (Thread.currentThread().isInterrupted()) {
             return EngineResult.error("análise cancelada porque a posição mudou");
-        } catch (Exception ex) {
-            String message = ex.getMessage();
-            if (message == null || message.trim().isEmpty()) message = "falha ao iniciar os provedores";
-            return EngineResult.error(message);
-        } finally {
-            cancelProvider(socketFuture);
-            cancelProvider(cloudFuture);
-            cancelProvider(restFuture);
-            cancelProvider(fallbackFuture);
         }
+        if (!LocalStockfishEngine.isReady()) {
+            String reason = LocalStockfishEngine.getLastError();
+            return EngineResult.error("Stockfish 19 local indisponível"
+                    + (reason == null || reason.trim().isEmpty() ? "" : ": " + reason));
+        }
+
+        EngineResult local = fetchLocalStockfish(
+                fen, LOCAL_ENGINE_DEPTH, 1, ANALYSIS_COLLECTION_TIMEOUT_MS, listener);
+        if (local == null || local.error != null || local.candidates.length == 0) {
+            return local == null
+                    ? EngineResult.error("Stockfish 19 não retornou uma jogada válida")
+                    : local;
+        }
+
+        // Guarantee one principal candidate all the way to both overlay renderers.
+        CandidateMove best = local.candidates[0];
+        EngineResult single = new EngineResult(
+                best.move, local.evaluation, local.mate, null, new CandidateMove[]{best});
+        cacheAnalysis(fen, single);
+        return single;
     }
 
     private static void notifyCandidateUpdate(CandidateUpdateListener listener, EngineResult result) {
@@ -2891,9 +2890,7 @@ public final class ChessAssistantPatch {
 
     private static final class BoardDrawing extends View {
         static final int[] MOVE_COLORS = {
-                0xFF37D69A, // Best
-                0xFFFFC857, // Good / medium
-                0xFFF07878  // Least favorable
+                0xFF2F73D8 // Single best-move arrow
         };
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -3018,18 +3015,10 @@ public final class ChessAssistantPatch {
                     left - barGap, top + size * (1.0f - normalized),
                     dp(getContext(), 2), dp(getContext(), 2), paint);
 
-            for (int i = Math.min(candidates.length, 2) - 1; i >= 0; i--) {
-                drawCandidate(canvas, candidates[i], i, left, top, square, false);
-            }
-            if (candidates.length >= 3) {
-                drawCandidate(canvas, candidates[2], 2, left, top, square, true);
-            } else if (isUciMove(specialMove)) {
-                CandidateMove exceptional = new CandidateMove(
-                        specialMove, evaluation, mate, SPECIAL_ENGINE_DEPTH, false, "ESPECIAL");
-                drawCandidate(canvas, exceptional, 2, left, top, square, true);
+            if (candidates.length > 0) {
+                drawCandidate(canvas, candidates[0], 0, left, top, square, false);
             }
             drawPredictedCoachMarker(canvas, left, top, square);
-            drawPredictedReplyCoachMarker(canvas, left, top, square);
             drawNativeFeedbackMarker(canvas, left, top, square);
         }
 
@@ -3106,8 +3095,7 @@ private void drawCandidate(Canvas canvas, CandidateMove candidate, int index,
             if (special) {
                 color = 0xFFBD75FF;
             } else if (index == 0) {
-                boolean playerToMove = candidate.whiteToMove != flipped;
-                color = playerToMove ? 0xFF2F73D8 : 0xFF9F1F2B;
+                color = 0xFF2F73D8;
             } else {
                 color = 0xFFFFA12B;
             }
@@ -3122,9 +3110,9 @@ private void drawCandidate(Canvas canvas, CandidateMove candidate, int index,
             float nx = -uy;
             float ny = ux;
 
-            float shaftWidth = square * 0.23f;
-            float headWidth = square * 0.66f;
-            float headLength = Math.min(square * 0.68f, length * 0.36f);
+            float shaftWidth = square * 0.28f;
+            float headWidth = square * 0.70f;
+            float headLength = Math.min(square * 0.72f, length * 0.38f);
             float baseX = endX - ux * headLength;
             float baseY = endY - uy * headLength;
             float shaftHalf = shaftWidth / 2.0f;
@@ -3141,7 +3129,7 @@ private void drawCandidate(Canvas canvas, CandidateMove candidate, int index,
             arrow.close();
 
             paint.setColor(color);
-            paint.setAlpha(180);
+            paint.setAlpha(215);
             paint.setStyle(Paint.Style.FILL);
             canvas.drawPath(arrow, paint);
             paint.setAlpha(255);
