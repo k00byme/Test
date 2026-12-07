@@ -37,10 +37,7 @@ val screenCapturePatch = patch(
             definingClass = "Lcom/chess/realchess/ui/game/l;",
             name = "invoke",
             returnType = "Ljava/lang/Object;",
-            parameters = listOf(
-                "Ljava/lang/Object;",
-                "Ljava/lang/Object;"
-            ),
+            parameters = listOf("Ljava/lang/Object;"),
             isStatic = false
         )
 
